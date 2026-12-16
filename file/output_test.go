@@ -91,3 +91,12 @@ func resultReader(t *testing.T, dir string) func(reduceTask int) ([]mapreduce.Ke
 		return kvs, true
 	}
 }
+
+func TestOutputFilesAreReadableByEveryone(t *testing.T) {
+	dir := t.TempDir()
+	w, err := newOutput(t, dir).Create(0, 0)
+	mustDo(t, err)
+	mustDo(t, w.Commit())
+
+	assertMode(t, filepath.Join(dir, "part-00000"), 0o644)
+}

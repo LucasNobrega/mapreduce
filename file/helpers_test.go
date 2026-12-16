@@ -76,3 +76,13 @@ func mustDo(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
+
+// assertMode checks a file's permission bits.
+func assertMode(t *testing.T, path string, want os.FileMode) {
+	t.Helper()
+	info, err := os.Stat(path)
+	mustDo(t, err)
+	if got := info.Mode().Perm(); got != want {
+		t.Fatalf("%s has mode %v, want %v", path, got, want)
+	}
+}

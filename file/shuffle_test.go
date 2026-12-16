@@ -158,3 +158,13 @@ func writePartition(t *testing.T, s mapreduce.Shuffle, mapTask, attempt int, rec
 	mustDo(t, err)
 	return location
 }
+
+// Workers can run as different users on the shared filesystem: committed map
+// output must be readable by them, not only by the worker that wrote it.
+func TestShuffleOutputIsReadableByEveryone(t *testing.T) {
+	dir := t.TempDir()
+	location := writePartition(t, newShuffle(t, dir), 0, 0, []mapreduce.KeyValue{{Key: "a", Value: "1"}})
+
+	assertMode(t, filepath.Join(dir, location), 0o755)
+	assertMode(t, filepath.Join(dir, location, onlyEntry(t, filepath.Join(dir, location))), 0o644)
+}
