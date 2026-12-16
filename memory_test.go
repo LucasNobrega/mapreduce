@@ -99,7 +99,8 @@ func TestMemoryInputReaderCanStopEarly(t *testing.T) {
 	mustDo(t, err)
 
 	// An iterator that ignores the stop signal makes this loop panic.
-	for range in.Read(splits[0]) {
+	for _, err := range in.Read(splits[0]) {
+		mustDo(t, err)
 		break
 	}
 
