@@ -12,7 +12,7 @@ func TestCoordinatorHandsOutEachMapTaskOnce(t *testing.T) {
 	c := newTestCoordinator(t, []string{"s0", "s1", "s2"}, 4)
 
 	for i, split := range []string{"s0", "s1", "s2"} {
-		a := c.RequestTask()
+		a := c.RequestTask(testWorker)
 		assertAssignment(t, a, MapTask, i, 0)
 		if a.Split != split || a.NReduce != 4 {
 			t.Fatalf("map %d: got split %q, NReduce %d; want %q, 4", i, a.Split, a.NReduce, split)
@@ -22,26 +22,26 @@ func TestCoordinatorHandsOutEachMapTaskOnce(t *testing.T) {
 
 func TestCoordinatorWaitsWhileMapsRun(t *testing.T) {
 	c := newTestCoordinator(t, []string{"s0"}, 2)
-	c.RequestTask() // map 0, still running
+	c.RequestTask(testWorker) // map 0, still running
 
-	assertAssignment(t, c.RequestTask(), WaitTask, 0, 0)
+	assertAssignment(t, c.RequestTask(testWorker), WaitTask, 0, 0)
 }
 
 func TestCoordinatorStartsReducesOnlyAfterAllMaps(t *testing.T) {
 	c := newTestCoordinator(t, []string{"s0", "s1"}, 3)
-	completeMap(t, c, c.RequestTask(), "loc-0")
-	c.RequestTask() // map 1, still running
+	completeMap(t, c, c.RequestTask(testWorker), "loc-0")
+	c.RequestTask(testWorker) // map 1, still running
 
-	assertAssignment(t, c.RequestTask(), WaitTask, 0, 0)
+	assertAssignment(t, c.RequestTask(testWorker), WaitTask, 0, 0)
 }
 
 func TestCoordinatorGivesEachReduceEveryMapLocation(t *testing.T) {
 	c := newTestCoordinator(t, []string{"s0", "s1"}, 3)
-	completeMap(t, c, c.RequestTask(), "loc-0")
-	completeMap(t, c, c.RequestTask(), "loc-1")
+	completeMap(t, c, c.RequestTask(testWorker), "loc-0")
+	completeMap(t, c, c.RequestTask(testWorker), "loc-1")
 
 	for y := range 3 {
-		a := c.RequestTask()
+		a := c.RequestTask(testWorker)
 		assertAssignment(t, a, ReduceTask, y, 0)
 		assertLocations(t, a.Locations, []string{"loc-0", "loc-1"})
 	}
@@ -49,17 +49,17 @@ func TestCoordinatorGivesEachReduceEveryMapLocation(t *testing.T) {
 
 func TestCoordinatorWaitsWhileReducesRun(t *testing.T) {
 	c := newTestCoordinator(t, []string{"s0"}, 1)
-	completeMap(t, c, c.RequestTask(), "loc-0")
-	c.RequestTask() // reduce 0, still running
+	completeMap(t, c, c.RequestTask(testWorker), "loc-0")
+	c.RequestTask(testWorker) // reduce 0, still running
 
-	assertAssignment(t, c.RequestTask(), WaitTask, 0, 0)
+	assertAssignment(t, c.RequestTask(testWorker), WaitTask, 0, 0)
 }
 
 func TestCoordinatorWithNoInputStillRunsReduces(t *testing.T) {
 	c := newTestCoordinator(t, nil, 2)
 
 	for y := range 2 {
-		a := c.RequestTask()
+		a := c.RequestTask(testWorker)
 		assertAssignment(t, a, ReduceTask, y, 0)
 		assertLocations(t, a.Locations, nil)
 	}
@@ -89,32 +89,32 @@ func TestCoordinatorDefaultTimeoutIsTenSeconds(t *testing.T) {
 func coordinatorDefaultTimeoutIsTenSeconds(t *testing.T) {
 	c, err := New([]string{"s0"}, 1, Options{}) // zero value: defaults
 	mustDo(t, err)
-	c.RequestTask()
+	c.RequestTask(testWorker)
 
 	time.Sleep(10*time.Second - time.Millisecond)
-	assertAssignment(t, c.RequestTask(), WaitTask, 0, 0)
+	assertAssignment(t, c.RequestTask(testWorker), WaitTask, 0, 0)
 
 	time.Sleep(2 * time.Millisecond)
-	assertAssignment(t, c.RequestTask(), MapTask, 0, 1)
+	assertAssignment(t, c.RequestTask(testWorker), MapTask, 0, 1)
 }
 
 func TestCoordinatorSignalsDoneAndExitsWhenAllReducesComplete(t *testing.T) {
 	c := newTestCoordinator(t, []string{"s0"}, 2)
-	completeMap(t, c, c.RequestTask(), "loc-0")
-	completeTask(t, c, c.RequestTask())
-	lastReduce := c.RequestTask()
+	completeMap(t, c, c.RequestTask(testWorker), "loc-0")
+	completeTask(t, c, c.RequestTask(testWorker))
+	lastReduce := c.RequestTask(testWorker)
 
 	assertNotDone(t, c)
 	completeTask(t, c, lastReduce)
 	assertDone(t, c)
 
-	assertAssignment(t, c.RequestTask(), ExitTask, 0, 0)
+	assertAssignment(t, c.RequestTask(testWorker), ExitTask, 0, 0)
 }
 
 func TestCoordinatorToleratesCompletionsAfterDone(t *testing.T) {
 	c := newTestCoordinator(t, []string{"s0"}, 1)
-	completeMap(t, c, c.RequestTask(), "loc-0")
-	reduce := c.RequestTask()
+	completeMap(t, c, c.RequestTask(testWorker), "loc-0")
+	reduce := c.RequestTask(testWorker)
 	completeTask(t, c, reduce)
 
 	// A duplicate report must not close the done channel a second time (that panics).
@@ -138,7 +138,7 @@ func TestCoordinatorRejectsInvalidCompletions(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newTestCoordinator(t, []string{"s0", "s1"}, 1)
-			c.RequestTask() // map 0, attempt 0
+			c.RequestTask(testWorker) // map 0, attempt 0
 
 			if err := c.ReportCompletion(tc.done); err == nil {
 				t.Fatalf("reportCompletion(%+v): got no error", tc.done)
@@ -155,7 +155,7 @@ func TestCoordinatorNeverHandsOutATaskTwiceConcurrently(t *testing.T) {
 	got := make([]Assignment, workers)
 	var wg sync.WaitGroup
 	for w := range workers {
-		wg.Go(func() { got[w] = c.RequestTask() })
+		wg.Go(func() { got[w] = c.RequestTask(testWorker) })
 	}
 	wg.Wait()
 
@@ -190,7 +190,7 @@ func TestCoordinatorHandlesRequestsAndReportsConcurrently(t *testing.T) {
 // It returns an error instead of failing the test, because it runs in a goroutine.
 func runFakeWorker(c *Coordinator) error {
 	for {
-		a := c.RequestTask()
+		a := c.RequestTask(testWorker)
 		switch a.Kind {
 		case MapTask, ReduceTask:
 			if err := c.ReportCompletion(Completion{Kind: a.Kind, Task: a.Task, Attempt: a.Attempt, Location: "loc"}); err != nil {
