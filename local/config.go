@@ -3,6 +3,7 @@ package local
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"runtime"
 	"time"
 
@@ -22,6 +23,8 @@ type Config struct {
 
 	TaskTimeout time.Duration // 0 means 10s: a running attempt older than this is handed out again
 	MaxAttempts int           // 0 means 4: failed attempts of one task before the job fails
+
+	Logger *slog.Logger // optional; where the coordinator and the workers log (nil means nowhere)
 }
 
 // check returns an error for a job or config that cannot run.
@@ -53,5 +56,5 @@ func (cfg Config) withDefaults() Config {
 }
 
 func (cfg Config) coordinatorOptions() coordinator.Options {
-	return coordinator.Options{TaskTimeout: cfg.TaskTimeout, MaxAttempts: cfg.MaxAttempts}
+	return coordinator.Options{TaskTimeout: cfg.TaskTimeout, MaxAttempts: cfg.MaxAttempts, Logger: cfg.Logger}
 }

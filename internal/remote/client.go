@@ -33,8 +33,8 @@ type Client struct {
 	jobID string      // learnt from the first reply; sent with every call after it
 }
 
-func (c *Client) RequestTask(ctx context.Context) (coordinator.Assignment, error) {
-	reply, err := call[Envelope[coordinator.Assignment]](ctx, c, "RequestTask", envelope(c, struct{}{}))
+func (c *Client) RequestTask(ctx context.Context, worker string) (coordinator.Assignment, error) {
+	reply, err := call[Envelope[coordinator.Assignment]](ctx, c, "RequestTask", envelope(c, worker))
 	if err != nil {
 		return coordinator.Assignment{}, err
 	}

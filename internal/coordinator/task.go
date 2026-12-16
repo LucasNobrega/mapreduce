@@ -10,6 +10,7 @@ type task struct {
 	failures int       // attempts that failed while they were the one running
 	split    string    // map tasks: the input split
 	location string    // map tasks: where the winning attempt's output lives
+	worker   string    // who runs the current attempt
 }
 
 // taskState is where a task is in its life: idle -> running -> completed.
@@ -22,12 +23,14 @@ const (
 	completed
 )
 
-// startAttempt marks t as running under a fresh attempt number, and returns it.
-func startAttempt(t *task) int {
+// startAttempt marks t as running under a fresh attempt number for worker,
+// and returns the attempt number.
+func startAttempt(t *task, worker string) int {
 	attempt := t.attempts
 	t.attempts++
 	t.state = running
 	t.started = time.Now()
+	t.worker = worker
 	return attempt
 }
 

@@ -9,6 +9,7 @@ package worker
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"time"
 
@@ -32,6 +33,13 @@ type Worker struct {
 	// RetryFor is how long a call that keeps failing with ErrUnreachable is
 	// tried again, with growing waits, before Run gives up (default 10s).
 	RetryFor time.Duration
+
+	// ID names this worker in its calls and its log, so the coordinator's log
+	// can say which worker had which task.
+	ID string
+
+	// Logger is where the worker logs its tasks and retries (default: nowhere).
+	Logger *slog.Logger
 }
 
 // Run asks for tasks and runs them until the coordinator says the job is over.
@@ -52,6 +60,7 @@ func (w *Worker) Run(ctx context.Context) error {
 		case coordinator.WaitTask:
 			err = w.wait(ctx)
 		case coordinator.ExitTask:
+			w.log().Info("job over, exiting")
 			return nil
 		default:
 			err = fmt.Errorf("worker: unknown assignment kind %v", a.Kind)
@@ -64,11 +73,15 @@ func (w *Worker) Run(ctx context.Context) error {
 
 // runAndReport runs one task and tells the coordinator how it went.
 func (w *Worker) runAndReport(ctx context.Context, a coordinator.Assignment) error {
+	log := w.log().With("kind", a.Kind.String(), "task", a.Task, "attempt", a.Attempt)
+	log.Debug("task started")
 	location, err := w.runTask(a)
 	if err != nil {
-		return w.reportFailure(ctx, coordinator.Failure{Kind: a.Kind, Task: a.Task, Attempt: a.Attempt, Err: err.Error()})
+		log.Warn("task failed", "error", err)
+		return w.reportFailure(ctx, coordinator.Failure{Kind: a.Kind, Task: a.Task, Attempt: a.Attempt, Err: err.Error(), Worker: w.ID})
 	}
-	return w.reportCompletion(ctx, coordinator.Completion{Kind: a.Kind, Task: a.Task, Attempt: a.Attempt, Location: location})
+	log.Debug("task done")
+	return w.reportCompletion(ctx, coordinator.Completion{Kind: a.Kind, Task: a.Task, Attempt: a.Attempt, Location: location, Worker: w.ID})
 }
 
 // runTask runs a map or reduce task. A map task returns where its output was
@@ -79,6 +92,14 @@ func (w *Worker) runTask(a coordinator.Assignment) (location string, err error) 
 		return w.runMap(a)
 	}
 	return "", w.runReduce(a)
+}
+
+// log returns the worker's logger, which names the worker on every line.
+func (w *Worker) log() *slog.Logger {
+	if w.Logger == nil {
+		return slog.New(slog.DiscardHandler)
+	}
+	return w.Logger.With("worker", w.ID)
 }
 
 // wait pauses for the wait interval plus up to 50% random jitter, so that

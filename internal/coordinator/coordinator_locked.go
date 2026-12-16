@@ -2,6 +2,7 @@ package coordinator
 
 import (
 	"fmt"
+	"log/slog"
 	"time"
 )
 
@@ -22,16 +23,26 @@ func (c *Coordinator) jobOver() bool {
 func (c *Coordinator) endJob(err error) {
 	c.jobErr = err
 	close(c.finished)
+	if err != nil {
+		c.note(slog.LevelError, "job failed", "error", err)
+	} else {
+		c.note(slog.LevelInfo, "job finished")
+	}
 }
 
 // startNext starts a new attempt of the first task that is idle or whose
-// attempt timed out. If there is none, the worker has to wait.
-func (c *Coordinator) startNext(kind TaskKind, tasks []task) Assignment {
+// attempt timed out, for worker. If there is none, the worker has to wait.
+func (c *Coordinator) startNext(kind TaskKind, tasks []task, worker string) Assignment {
 	i, ok := c.firstAvailable(tasks)
 	if !ok {
 		return Assignment{Kind: WaitTask}
 	}
-	attempt := startAttempt(&tasks[i])
+	t := &tasks[i]
+	if t.state == running { // its attempt timed out: name the worker that went quiet
+		c.note(slog.LevelWarn, "attempt timed out", taskAttrs(kind, i, t.attempts-1, t.worker)...)
+	}
+	attempt := startAttempt(t, worker)
+	c.note(slog.LevelDebug, "task assigned", taskAttrs(kind, i, attempt, worker)...)
 	return c.describe(kind, i, attempt)
 }
 

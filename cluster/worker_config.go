@@ -3,6 +3,8 @@ package cluster
 import (
 	"errors"
 	"fmt"
+	"log/slog"
+	"os"
 	"time"
 
 	"github.com/LucasNobrega/mapreduce"
@@ -21,6 +23,24 @@ type WorkerConfig struct {
 	// RetryFor is how long a call that can't reach the coordinator is tried
 	// again before the worker gives up (default 10s).
 	RetryFor time.Duration
+
+	// ID names the worker in its calls and in both sides' logs (default
+	// <hostname>-<pid>, which says which machine and process to look at).
+	ID string
+
+	Logger *slog.Logger // optional; where the worker logs its tasks and retries (nil means nowhere)
+}
+
+// id returns cfg.ID, or <hostname>-<pid> if it is empty.
+func (cfg WorkerConfig) id() string {
+	if cfg.ID != "" {
+		return cfg.ID
+	}
+	host, err := os.Hostname()
+	if err != nil {
+		host = "unknown-host"
+	}
+	return fmt.Sprintf("%s-%d", host, os.Getpid())
 }
 
 func (cfg WorkerConfig) check(job mapreduce.Job) error {
