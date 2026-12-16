@@ -42,3 +42,6 @@ main/mrcoordinator
 main/mrworker
 mr/mr-tmp-*/
 mr-out-*
+
+# Reference paper (link it from the README instead)
+mapreduce-osdi04.pdf
