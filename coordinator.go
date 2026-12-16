@@ -47,6 +47,14 @@ type assignment struct {
 	Locations []string // reduce: where each map task's output was committed, by map task
 }
 
+// failure is a worker's report that one attempt of a task has failed.
+type failure struct {
+	Kind    taskKind
+	Task    int
+	Attempt int
+	Err     string // a string, because error values don't survive the trip over RPC
+}
+
 // completion is a worker's report that one attempt of a task has finished.
 type completion struct {
 	Kind     taskKind
@@ -55,12 +63,25 @@ type completion struct {
 	Location string // map: where the attempt's output was committed
 }
 
+// coordinatorOptions tunes the coordinator. The zero value means the defaults.
+type coordinatorOptions struct {
+	TaskTimeout time.Duration // a running attempt older than this is handed out again (default 10s)
+	MaxAttempts int           // failed attempts of one task before the whole job fails (default 4)
+}
+
+const (
+	defaultTaskTimeout = 10 * time.Second
+	defaultMaxAttempts = 4
+)
+
 type coordinator struct {
 	mu          sync.Mutex
 	mapTasks    []task
 	reduceTasks []task
-	timeout     time.Duration // a running attempt older than this is handed out again
-	finished    chan struct{} // closed once every reduce task has completed
+	timeout     time.Duration
+	maxAttempts int
+	finished    chan struct{} // closed when the job ends: every reduce task completed, or one task failed too often
+	jobErr      error         // why the job failed; nil while running and after success
 }
 
 // task is the coordinator's record of one map or reduce task.
@@ -68,6 +89,7 @@ type task struct {
 	state    taskState
 	started  time.Time // when the current attempt was handed out
 	attempts int       // attempts handed out so far, which is also the next attempt number
+	failures int       // attempts reported as failed
 	split    string    // map tasks: the input split
 	location string    // map tasks: where the winning attempt's output lives
 }
@@ -82,18 +104,18 @@ const (
 	completed
 )
 
-func newCoordinator(splits []string, nReduce int, timeout time.Duration) (*coordinator, error) {
+func newCoordinator(splits []string, nReduce int, opts coordinatorOptions) (*coordinator, error) {
 	if nReduce < 1 {
 		return nil, fmt.Errorf("coordinator: need at least 1 reduce task, got %d", nReduce)
 	}
-	if timeout <= 0 {
-		// Every running task would count as timed out at once, so all workers would pile onto the same task.
-		return nil, fmt.Errorf("coordinator: task timeout must be positive, got %v", timeout)
+	if opts.TaskTimeout < 0 || opts.MaxAttempts < 0 {
+		return nil, fmt.Errorf("coordinator: options must not be negative, got %+v", opts)
 	}
 	c := &coordinator{
 		mapTasks:    make([]task, len(splits)),
 		reduceTasks: make([]task, nReduce),
-		timeout:     timeout,
+		timeout:     orDefault(opts.TaskTimeout, defaultTaskTimeout),
+		maxAttempts: orDefault(opts.MaxAttempts, defaultMaxAttempts),
 		finished:    make(chan struct{}),
 	}
 	for i, split := range splits {
@@ -103,19 +125,20 @@ func newCoordinator(splits []string, nReduce int, timeout time.Duration) (*coord
 }
 
 // requestTask gives the calling worker its next task: map tasks first, reduce
-// tasks once every map has completed, then exit. When every unfinished task of
-// the current phase is already running, the worker is told to wait.
+// tasks once every map has completed, and exit once the job has ended. When
+// every unfinished task of the current phase is already running, the worker is
+// told to wait.
 func (c *coordinator) requestTask() assignment {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	switch {
+	case c.jobOver():
+		return assignment{Kind: exitTask}
 	case !allCompleted(c.mapTasks): // a reducer needs the output of every map task
 		return c.startNext(mapTask, c.mapTasks)
-	case !allCompleted(c.reduceTasks):
-		return c.startNext(reduceTask, c.reduceTasks)
 	default:
-		return assignment{Kind: exitTask}
+		return c.startNext(reduceTask, c.reduceTasks)
 	}
 }
 
@@ -126,28 +149,84 @@ func (c *coordinator) reportCompletion(done completion) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	t, err := c.taskFor(done)
+	if done.Kind == mapTask && done.Location == "" {
+		return errors.New("coordinator: map completion without an output location")
+	}
+	t, err := c.taskFor(done.Kind, done.Task, done.Attempt)
 	if err != nil {
 		return err
 	}
-	if t.state == completed {
-		return nil // another attempt got there first
+	if c.jobOver() || t.state == completed {
+		return nil // too late: the job has ended, or another attempt got there first
 	}
 
 	t.state = completed
 	t.location = done.Location
 	if done.Kind == reduceTask && allCompleted(c.reduceTasks) {
-		close(c.finished) // runs once: only the last reduce to complete gets here
+		c.endJob(nil)
 	}
 	return nil
 }
 
-// done returns a channel that is closed when the whole job has finished.
+// reportFailure records that one attempt of a task has failed. If it was the
+// task's current attempt, the task is handed out again at once. A task that
+// fails maxAttempts times fails the whole job. Failures of a completed task, or
+// after the job has ended, are ignored. A report that no assignment could have
+// produced is an error.
+func (c *coordinator) reportFailure(f failure) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	t, err := c.taskFor(f.Kind, f.Task, f.Attempt)
+	if err != nil {
+		return err
+	}
+	if c.jobOver() || t.state == completed {
+		return nil
+	}
+
+	t.failures++
+	if t.failures >= c.maxAttempts {
+		c.endJob(fmt.Errorf("mapreduce: %v task %d failed %d times, last error: %s", f.Kind, f.Task, t.failures, f.Err))
+		return nil
+	}
+	if isCurrentAttempt(t, f.Attempt) {
+		t.state = idle // no point waiting for the timeout: nobody is working on it
+	}
+	return nil
+}
+
+// done returns a channel that is closed when the job has ended, either because
+// every task completed or because one failed too often. err says which.
 func (c *coordinator) done() <-chan struct{} {
 	return c.finished
 }
 
+// err returns nil while the job runs and after it succeeds, and the reason once it has failed.
+func (c *coordinator) err() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.jobErr
+}
+
 // ---- Helpers: the caller holds c.mu ----
+
+// jobOver reports whether the job has ended, successfully or not.
+func (c *coordinator) jobOver() bool {
+	select {
+	case <-c.finished:
+		return true
+	default:
+		return false
+	}
+}
+
+// endJob ends the job with err, or with success if err is nil. It is called
+// at most once, because every caller checks jobOver first.
+func (c *coordinator) endJob(err error) {
+	c.jobErr = err
+	close(c.finished)
+}
 
 // startNext starts a new attempt of the first task that is idle or whose
 // attempt timed out. If there is none, the worker has to wait.
@@ -184,6 +263,10 @@ func startAttempt(t *task) int {
 	return attempt
 }
 
+func isCurrentAttempt(t *task, attempt int) bool {
+	return attempt == t.attempts-1
+}
+
 // describe builds the assignment for one attempt of a task.
 func (c *coordinator) describe(kind taskKind, i, attempt int) assignment {
 	a := assignment{Kind: kind, Task: i, Attempt: attempt}
@@ -206,35 +289,32 @@ func (c *coordinator) mapLocations() []string {
 	return locations
 }
 
-// taskFor returns the task a completion refers to, or an error if the report
+// taskFor returns the task a report refers to, or an error if the report
 // could not have come from an assignment this coordinator handed out.
-func (c *coordinator) taskFor(done completion) (*task, error) {
-	tasks, err := c.tasksOf(done)
+func (c *coordinator) taskFor(kind taskKind, number, attempt int) (*task, error) {
+	tasks, err := c.tasksOf(kind)
 	if err != nil {
 		return nil, err
 	}
-	if done.Task < 0 || done.Task >= len(tasks) {
-		return nil, fmt.Errorf("coordinator: %v task %d does not exist", done.Kind, done.Task)
+	if number < 0 || number >= len(tasks) {
+		return nil, fmt.Errorf("coordinator: %v task %d does not exist", kind, number)
 	}
-	t := &tasks[done.Task]
-	if done.Attempt < 0 || done.Attempt >= t.attempts {
-		return nil, fmt.Errorf("coordinator: attempt %d of %v task %d was never handed out", done.Attempt, done.Kind, done.Task)
+	t := &tasks[number]
+	if attempt < 0 || attempt >= t.attempts {
+		return nil, fmt.Errorf("coordinator: attempt %d of %v task %d was never handed out", attempt, kind, number)
 	}
 	return t, nil
 }
 
-// tasksOf returns the tasks of the completion's kind.
-func (c *coordinator) tasksOf(done completion) ([]task, error) {
-	switch done.Kind {
+// tasksOf returns the tasks of one kind.
+func (c *coordinator) tasksOf(kind taskKind) ([]task, error) {
+	switch kind {
 	case mapTask:
-		if done.Location == "" {
-			return nil, errors.New("coordinator: map completion without an output location")
-		}
 		return c.mapTasks, nil
 	case reduceTask:
 		return c.reduceTasks, nil
 	}
-	return nil, fmt.Errorf("coordinator: completion of a %v task", done.Kind)
+	return nil, fmt.Errorf("coordinator: report about a %v task", kind)
 }
 
 func allCompleted(tasks []task) bool {
@@ -244,4 +324,13 @@ func allCompleted(tasks []task) bool {
 		}
 	}
 	return true
+}
+
+// orDefault returns v, or def if v is the zero value.
+func orDefault[T comparable](v, def T) T {
+	var zero T
+	if v == zero {
+		return def
+	}
+	return v
 }
