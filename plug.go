@@ -4,7 +4,7 @@ import "iter"
 
 // The plug-in points of the library: where input comes from (Input), how map
 // output reaches the reducers (Shuffle) and where results go (Output).
-// See contract_test.go for the behaviour every implementation must have.
+// Package plugtest checks that an implementation has the behaviour described here.
 
 // KeyValue is one record: an input record, an intermediate pair or an output pair.
 type KeyValue struct {
