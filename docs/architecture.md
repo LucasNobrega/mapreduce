@@ -34,6 +34,9 @@ mapreduce/            the contract: KeyValue, Job, Input, Shuffle, Output
 ├── file/             text-file Input, shared-filesystem Shuffle, key<TAB>value file Output
 ├── plugtest/         contract tests that any Input/Shuffle/Output implementation can run
 ├── local/            runs a whole job in one process
+├── cluster/          runs a coordinator and workers as separate processes, over TCP
+├── examples/
+│   └── wordcount/    command-line word count on files, with both subcommands
 └── internal/
     ├── coordinator/  hands out tasks, tracks attempts, decides when the job is over
     ├── worker/       runs map and reduce tasks for a coordinator
@@ -45,8 +48,8 @@ The root package holds only types and interfaces, and imports nothing from the m
 else imports it, so there are no import cycles, and an implementation of a plug-in point (an S3
 shuffle, say) only needs the root package. This is how Apache Beam's Go SDK is laid out: the `beam`
 package defines pipelines, and runners live in packages of their own. The coordinator, the worker and
-the merge are under `internal/`, so they can change freely; users reach them through entry points such as
-`local.Run`.
+the merge are under `internal/`, so they can change freely; users reach them through the entry points
+`local.Run`, `cluster.RunCoordinator` and `cluster.RunWorker`.
 
 ## Components
 
@@ -108,8 +111,9 @@ EFS across machines.
   wouldn't read back the same (a tab or newline in the key, a newline in the value) fails the task
   instead. `Commit` renames a temporary file over the final name, so a second attempt leaves one copy.
 - **Cleanup.** `Abort` removes its own temporary files. The output of attempts that lost, and the
-  temporary files of workers that crashed mid-task, stay in the shuffle directory until it is removed
-  when the job is over.
+  temporary files of workers that crashed mid-task, stay until the job is over. Then whoever created
+  the directories removes the shuffle directory, and calls `Output.RemoveTemp` for the output's
+  leftover `.tmp-…` files; the word count example does both.
 - **No fsync.** On NFS, closing a file sends it to the server. On one machine's local disk, a crash of
   the machine also ends the coordinator, so the job is lost anyway.
 
@@ -151,9 +155,10 @@ stateDiagram-v2
   task that failed too often. Once the job has ended, workers are told to exit and every late report
   is ignored.
 
-Defaults: a task timeout of 10s and 4 attempts, both adjustable through the coordinator's options.
+- **Job ID.** Each coordinator has a random job ID (`JobID()`), which the network transport uses to
+  turn away calls meant for another job.
 
-A public entry point that runs a coordinator is *(planned)*.
+Defaults: a task timeout of 10s and 4 attempts, both adjustable through the coordinator's options.
 
 ### Worker (`internal/worker`, `internal/merge`)
 
@@ -244,11 +249,48 @@ the job is over: nil on success, the error of the task that failed too often, or
 - **Network error or rejection.** A call that fails on the network comes back wrapping
   `worker.ErrUnreachable`, which the worker retries. An error returned by the coordinator comes back
   as it is, and isn't retried.
+- **One job per coordinator.** Every call carries the coordinator's job ID. A new worker's first
+  request has none, and its reply tells it the ID; every later call must carry it, or the coordinator
+  rejects it. A coordinator restarted on the same address is a new job, so workers left over from the
+  old one are turned away instead of being handed tasks for a job whose Map and Reduce they don't run.
 - **Fresh replies.** gob leaves zero fields out of a message, so decoding into a reused struct would
   keep values from the previous reply (task 7, then task 0, would still say 7). Every call decodes into
   a new value.
 - **Stopping.** When its context ends, `Serve` closes the listener and every open connection, waits
   for their goroutines, and returns; the port is free again.
+
+### Separate processes (`cluster`)
+
+`cluster.RunCoordinator(ctx, CoordinatorConfig)` serves a job on a listener the caller opened, and
+`cluster.RunWorker(ctx, job, WorkerConfig)` runs a worker against it from any process that can reach
+the coordinator and the job's data (the `file` plug-ins on a shared filesystem, say).
+
+```mermaid
+sequenceDiagram
+    participant W as RunWorker
+    participant C as RunCoordinator
+    W->>C: RequestTask (no job ID)
+    C-->>W: map task 0, job ID J
+    W->>C: ReportCompletion (J)
+    Note over C: ...every reduce task completes: the job is over
+    W->>C: RequestTask (J)
+    C-->>W: exit
+    Note over C: keeps answering "exit" for Linger (3s), then returns
+```
+
+- **Lingering.** When the job ends, the coordinator keeps answering for a grace period (`Linger`,
+  default 3s) and tells every worker that asks to exit. Idle workers ask every ~150ms, so they all
+  hear it and return nil, instead of finding the port closed and giving up with an error.
+- **The caller listens.** The coordinator takes a `net.Listener`, so the caller knows the address
+  (port 0 included) before the job starts; the example prints `listening on <addr>`.
+- **What it returns.** `RunCoordinator` returns nil after success, the error of the task that failed
+  too often, or the context's error if it ended before the job did. `RunWorker` returns nil once told
+  to exit.
+- **Configs are checked up front.** A missing listener, input, plug-in or coordinator address is an
+  error at once, not a worker retrying an empty address.
+
+`examples/wordcount` runs both sides from the command line: words are runs of letters, lowercased,
+and every process gets the same files and directories.
 
 ## Failure handling today
 
@@ -266,6 +308,8 @@ the job is over: nil on success, the error of the task that failed too often, or
 | A call to the coordinator fails on the network | The worker tries again with growing waits; after 10s on the same call it returns the error. |
 | The coordinator stops answering on an open connection | The call times out after 5s and counts as a network failure. |
 | The coordinator rejects a call | The worker returns the error at once. |
+| A worker of another job calls (the coordinator was restarted on the same address) | Rejected: the job ID doesn't match, and the worker returns the error. |
+| A worker is idle when the job ends | The coordinator tells it to exit during its grace period; it returns nil. |
 | Every worker stops before the job is over (local mode) | `Run` returns an error. |
 | The caller cancels the context (local mode) | Workers stop between tasks; `Run` waits for them, then returns the context's error. |
 | Coordinator crashes | The job is lost. *(Durable coordinator state is planned.)* |
@@ -283,6 +327,5 @@ in the same process and over RPC on a local port.
 
 ## Not built yet
 
-- Entry points that run a coordinator or a worker as its own process
 - Network shuffle (map output served by the mapper), heartbeats, backup tasks for stragglers
 - Chaos testing with fault injection
