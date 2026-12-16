@@ -289,17 +289,37 @@ func TestCoordinatorErrIsNilAfterSuccess(t *testing.T) {
 	}
 }
 
-func TestCoordinatorIgnoresReportsAfterJobFailed(t *testing.T) {
+func TestCoordinatorIgnoresFailuresAfterJobFailed(t *testing.T) {
 	c, err := newCoordinator([]string{"s0", "s1"}, 1, coordinatorOptions{TaskTimeout: testTimeout, MaxAttempts: 1})
 	mustDo(t, err)
-	running := c.requestTask()                 // map 0
-	failAttempt(t, c, c.requestTask(), "boom") // map 1 fails: job over
+	map0, map1 := c.requestTask(), c.requestTask()
+	failAttempt(t, c, map0, "first") // job over
 	jobErr := c.err()
 
-	completeMap(t, c, running, "loc-0") // late, must not change the outcome
+	failAttempt(t, c, map1, "second") // must not end the job a second time
 
 	if c.err() != jobErr {
 		t.Fatalf("err() changed after the job failed: %v", c.err())
+	}
+}
+
+func TestCoordinatorIgnoresLateCompletionAfterJobFailed(t *testing.T) {
+	synctest.Test(t, coordinatorIgnoresLateCompletionAfterJobFailed)
+}
+
+func coordinatorIgnoresLateCompletionAfterJobFailed(t *testing.T) {
+	c, err := newCoordinator([]string{"s0"}, 1, coordinatorOptions{TaskTimeout: testTimeout, MaxAttempts: 1})
+	mustDo(t, err)
+	completeMap(t, c, c.requestTask(), "loc-0")
+	slow := c.requestTask() // reduce 0, attempt 0
+	time.Sleep(testTimeout + time.Millisecond)
+	failAttempt(t, c, c.requestTask(), "boom") // attempt 1 fails: job over
+	jobErr := c.err()
+
+	completeTask(t, c, slow) // the slow attempt finishes after all
+
+	if c.err() != jobErr {
+		t.Fatalf("err() = %v after a late completion, want the failure to stand", c.err())
 	}
 	assertAssignment(t, c.requestTask(), exitTask, 0, 0)
 }
