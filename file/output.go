@@ -1,6 +1,7 @@
 package file
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -30,6 +31,10 @@ func (o *Output) Create(reduceTask, attempt int) (mapreduce.OutputWriter, error)
 	f, err := os.CreateTemp(o.dir, fmt.Sprintf(".tmp-%s-%d-*", final, attempt))
 	if err != nil {
 		return nil, err
+	}
+	// CreateTemp makes it private to this user, unlike any other results file.
+	if err := f.Chmod(0o644); err != nil {
+		return nil, errors.Join(err, f.Close(), os.Remove(f.Name()))
 	}
 	return newOutputWriter(f, filepath.Join(o.dir, final)), nil
 }

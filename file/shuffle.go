@@ -38,6 +38,10 @@ func (s *Shuffle) Create(mapTask, attempt int) (mapreduce.ShuffleWriter, error) 
 	if err != nil {
 		return nil, err
 	}
+	// MkdirTemp makes it private to this user; workers may run as other users.
+	if err := os.Chmod(temp, 0o755); err != nil {
+		return nil, errors.Join(err, os.Remove(temp))
+	}
 	return &shuffleWriter{temp: temp, final: filepath.Join(s.dir, final), location: final}, nil
 }
 
