@@ -41,7 +41,8 @@ mapreduce/            the contract: KeyValue, Job, Input, Shuffle, Output
     ├── coordinator/  hands out tasks, tracks attempts, decides when the job is over
     ├── worker/       runs map and reduce tasks for a coordinator
     ├── remote/       the coordinator and its workers over the network (net/rpc over TCP)
-    └── merge/        k-way merge of sorted streams
+    ├── merge/        k-way merge of sorted streams
+    └── logtest/      captures log records, for tests that check what was logged
 ```
 
 The root package holds only types and interfaces, and imports nothing from the module. Everything
@@ -249,6 +250,8 @@ the job is over: nil on success, the error of the task that failed too often, or
 - **Network error or rejection.** A call that fails on the network comes back wrapping
   `worker.ErrUnreachable`, which the worker retries. An error returned by the coordinator comes back
   as it is, and isn't retried.
+- **Who is asking.** A request for a task carries the worker's ID, and reports carry it too, for the
+  coordinator's log.
 - **One job per coordinator.** Every call carries the coordinator's job ID. A new worker's first
   request has none, and its reply tells it the ID; every later call must carry it, or the coordinator
   rejects it. A coordinator restarted on the same address is a new job, so workers left over from the
@@ -291,7 +294,32 @@ sequenceDiagram
 
 `examples/wordcount` runs both sides from the command line: words are runs of letters, lowercased,
 and every process gets the same files and directories. Its coordinator takes `-listen`, `-reduces`
-and `-task-timeout`.
+and `-task-timeout`; both subcommands log to stderr, and `-v` adds a line for every task.
+
+### Logging
+
+`local.Config`, `cluster.CoordinatorConfig` and `cluster.WorkerConfig` each take an optional
+`*slog.Logger`; without one, nothing is logged. A distributed job is debugged from these lines, so
+each says which job, task, attempt and worker it is about.
+
+| Level | Coordinator | Worker |
+|---|---|---|
+| Info | job started, map phase done, job finished | job over, exiting |
+| Warn | attempt failed, attempt timed out | task failed, coordinator unreachable (retrying) |
+| Error | job failed | |
+| Debug | task assigned, task completed | task started, task done |
+
+- **Workers have names.** A worker sends its ID with every call: `WorkerConfig.ID`, by default
+  `<hostname>-<pid>`, which says which machine and process to look at (`local-0`, `local-1`, … in
+  local mode). The coordinator remembers which worker runs each attempt, so a timeout names the
+  worker that went quiet, not the one taking over.
+- **Attributes.** Task lines carry `kind`, `task`, `attempt` and `worker`; every coordinator line
+  carries `job`, and every worker line its `worker`.
+- **Never under the lock.** The coordinator notes its records while it holds its lock and writes them
+  after releasing it, so a slow or blocked log destination can't hold up task assignment. Lines from
+  concurrent calls can come out slightly out of order.
+- **Quiet by default.** Per-task lines are at Debug, so at Info a job of ten thousand tasks logs a
+  handful of lines plus its problems.
 
 ## Failure handling today
 
