@@ -247,26 +247,33 @@ func TestCoordinatorHandlesRequestsAndReportsConcurrently(t *testing.T) {
 	splits := make([]string, 20)
 	c := newTestCoordinator(t, splits, 5)
 
+	errs := make([]error, workers)
 	var wg sync.WaitGroup
-	for range workers {
-		wg.Go(func() { runFakeWorker(c) })
+	for w := range workers {
+		wg.Go(func() { errs[w] = runFakeWorker(c) })
 	}
 	wg.Wait()
 
+	for _, err := range errs {
+		mustDo(t, err)
+	}
 	assertDone(t, c)
 }
 
 // runFakeWorker asks for tasks and reports each one done at once, until told to exit.
-func runFakeWorker(c *coordinator) {
+// It returns an error instead of failing the test, because it runs in a goroutine.
+func runFakeWorker(c *coordinator) error {
 	for {
 		a := c.requestTask()
 		switch a.Kind {
 		case mapTask, reduceTask:
-			c.reportCompletion(completion{Kind: a.Kind, Task: a.Task, Attempt: a.Attempt, Location: "loc"})
+			if err := c.reportCompletion(completion{Kind: a.Kind, Task: a.Task, Attempt: a.Attempt, Location: "loc"}); err != nil {
+				return err
+			}
 		case waitTask:
 			runtime.Gosched()
 		case exitTask:
-			return
+			return nil
 		}
 	}
 }
