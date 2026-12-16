@@ -14,9 +14,12 @@ import (
 
 // Run runs job to the end and returns once every goroutine it started has
 // exited, so the Output is final when it returns. It returns nil on success,
-// the error of the task that failed too often, or ctx's error if ctx ended
-// first. A Map or Reduce that never returns makes Run wait forever:
-// cancellation takes effect between tasks.
+// the error of the task that failed too often, ctx's error if ctx ended first,
+// or an error if every worker stopped before the job was over. After an error
+// the Output may hold the results of some reduce tasks but not others.
+//
+// A Map or Reduce that never returns makes Run wait forever: cancellation
+// takes effect between tasks.
 func Run(ctx context.Context, job mapreduce.Job, cfg Config) error {
 	if err := check(job, cfg); err != nil {
 		return err
