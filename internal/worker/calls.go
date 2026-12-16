@@ -13,9 +13,9 @@ import (
 // again is safe because the coordinator ignores repeats.
 
 func (w *Worker) requestTask(ctx context.Context) (coordinator.Assignment, error) {
-	retry := newRetry(w.RetryFor)
+	retry := newRetry(w.RetryFor, w.log())
 	for {
-		a, err := w.Coordinator.RequestTask(ctx)
+		a, err := w.Coordinator.RequestTask(ctx, w.ID)
 		if !errors.Is(err, ErrUnreachable) {
 			return a, err
 		}
@@ -26,7 +26,7 @@ func (w *Worker) requestTask(ctx context.Context) (coordinator.Assignment, error
 }
 
 func (w *Worker) reportCompletion(ctx context.Context, done coordinator.Completion) error {
-	retry := newRetry(w.RetryFor)
+	retry := newRetry(w.RetryFor, w.log())
 	for {
 		err := w.Coordinator.ReportCompletion(ctx, done)
 		if !errors.Is(err, ErrUnreachable) {
@@ -39,7 +39,7 @@ func (w *Worker) reportCompletion(ctx context.Context, done coordinator.Completi
 }
 
 func (w *Worker) reportFailure(ctx context.Context, f coordinator.Failure) error {
-	retry := newRetry(w.RetryFor)
+	retry := newRetry(w.RetryFor, w.log())
 	for {
 		err := w.Coordinator.ReportFailure(ctx, f)
 		if !errors.Is(err, ErrUnreachable) {

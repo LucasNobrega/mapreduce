@@ -3,6 +3,7 @@ package cluster
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"time"
 
@@ -28,6 +29,8 @@ type CoordinatorConfig struct {
 	// Linger is how long the coordinator keeps telling workers to exit after
 	// the job ends, so that idle workers hear it (default 3s).
 	Linger time.Duration
+
+	Logger *slog.Logger // optional; where the coordinator logs what happens to tasks (nil means nowhere)
 }
 
 func (cfg CoordinatorConfig) check() error {
@@ -50,5 +53,5 @@ func (cfg CoordinatorConfig) linger() time.Duration {
 }
 
 func (cfg CoordinatorConfig) coordinatorOptions() coordinator.Options {
-	return coordinator.Options{TaskTimeout: cfg.TaskTimeout, MaxAttempts: cfg.MaxAttempts}
+	return coordinator.Options{TaskTimeout: cfg.TaskTimeout, MaxAttempts: cfg.MaxAttempts, Logger: cfg.Logger}
 }
