@@ -3,6 +3,7 @@ package mapreduce
 import (
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -71,17 +72,36 @@ func TestCoordinatorWithNoInputStillRunsReduces(t *testing.T) {
 }
 
 func TestNewCoordinatorRejectsZeroReduceTasks(t *testing.T) {
-	if _, err := newCoordinator([]string{"s0"}, 0, testTimeout); err == nil {
+	if _, err := newCoordinator([]string{"s0"}, 0, coordinatorOptions{}); err == nil {
 		t.Fatal("newCoordinator with 0 reduce tasks: got no error")
 	}
 }
 
-func TestNewCoordinatorRejectsNonPositiveTimeout(t *testing.T) {
-	for _, timeout := range []time.Duration{0, -time.Second} {
-		if _, err := newCoordinator([]string{"s0"}, 1, timeout); err == nil {
-			t.Fatalf("newCoordinator with timeout %v: got no error", timeout)
+func TestNewCoordinatorRejectsNegativeOptions(t *testing.T) {
+	for _, opts := range []coordinatorOptions{
+		{TaskTimeout: -time.Second},
+		{MaxAttempts: -1},
+	} {
+		if _, err := newCoordinator([]string{"s0"}, 1, opts); err == nil {
+			t.Fatalf("newCoordinator with %+v: got no error", opts)
 		}
 	}
+}
+
+func TestCoordinatorDefaultTimeoutIsTenSeconds(t *testing.T) {
+	synctest.Test(t, coordinatorDefaultTimeoutIsTenSeconds)
+}
+
+func coordinatorDefaultTimeoutIsTenSeconds(t *testing.T) {
+	c, err := newCoordinator([]string{"s0"}, 1, coordinatorOptions{}) // zero value: defaults
+	mustDo(t, err)
+	c.requestTask()
+
+	time.Sleep(10*time.Second - time.Millisecond)
+	assertAssignment(t, c.requestTask(), waitTask, 0, 0)
+
+	time.Sleep(2 * time.Millisecond)
+	assertAssignment(t, c.requestTask(), mapTask, 0, 1)
 }
 
 // ---- Finishing ----
@@ -192,6 +212,119 @@ func coordinatorIgnoresCompletionOfFinishedTask(t *testing.T) {
 	assertLocations(t, c.requestTask().Locations, []string{"loc-fast"})
 }
 
+// ---- Failed attempts ----
+
+func TestCoordinatorReissuesTaskAtOnceAfterFailure(t *testing.T) {
+	c := newTestCoordinator(t, []string{"s0"}, 1)
+	failAttempt(t, c, c.requestTask(), "boom")
+
+	assertAssignment(t, c.requestTask(), mapTask, 0, 1) // no timeout wait
+}
+
+func TestCoordinatorDoesNotReissueWhenAnOlderAttemptFails(t *testing.T) {
+	synctest.Test(t, coordinatorDoesNotReissueWhenAnOlderAttemptFails)
+}
+
+func coordinatorDoesNotReissueWhenAnOlderAttemptFails(t *testing.T) {
+	c := newTestCoordinator(t, []string{"s0"}, 1)
+	old := c.requestTask()
+	time.Sleep(testTimeout + time.Millisecond)
+	c.requestTask() // attempt 1, still running
+
+	failAttempt(t, c, old, "boom")
+
+	assertAssignment(t, c.requestTask(), waitTask, 0, 0)
+}
+
+func TestCoordinatorIgnoresFailureOfCompletedTask(t *testing.T) {
+	synctest.Test(t, coordinatorIgnoresFailureOfCompletedTask)
+}
+
+func coordinatorIgnoresFailureOfCompletedTask(t *testing.T) {
+	c := newTestCoordinator(t, []string{"s0"}, 1)
+	slow := c.requestTask()
+	time.Sleep(testTimeout + time.Millisecond)
+	completeMap(t, c, c.requestTask(), "loc-0")
+
+	failAttempt(t, c, slow, "boom")
+
+	assertAssignment(t, c.requestTask(), reduceTask, 0, 0)
+}
+
+func TestCoordinatorFailsJobAfterMaxAttempts(t *testing.T) {
+	c, err := newCoordinator([]string{"s0", "s1"}, 1, coordinatorOptions{TaskTimeout: testTimeout, MaxAttempts: 2})
+	mustDo(t, err)
+
+	failAttempt(t, c, c.requestTask(), "first") // map 0, attempt 0
+	assertNotDone(t, c)
+	failAttempt(t, c, c.requestTask(), "second") // map 0 again, attempt 1
+
+	assertDone(t, c)
+	if c.err() == nil || !strings.Contains(c.err().Error(), "second") {
+		t.Fatalf("err() = %v, want an error carrying the last failure", c.err())
+	}
+	assertAssignment(t, c.requestTask(), exitTask, 0, 0)
+}
+
+func TestCoordinatorDefaultsToFourAttempts(t *testing.T) {
+	c, err := newCoordinator([]string{"s0"}, 1, coordinatorOptions{TaskTimeout: testTimeout})
+	mustDo(t, err)
+
+	for range 3 {
+		failAttempt(t, c, c.requestTask(), "boom")
+	}
+	assertNotDone(t, c)
+	failAttempt(t, c, c.requestTask(), "boom")
+	assertDone(t, c)
+}
+
+func TestCoordinatorErrIsNilAfterSuccess(t *testing.T) {
+	c := newTestCoordinator(t, []string{"s0"}, 1)
+	completeMap(t, c, c.requestTask(), "loc-0")
+	completeTask(t, c, c.requestTask())
+
+	assertDone(t, c)
+	if err := c.err(); err != nil {
+		t.Fatalf("err() = %v after success, want nil", err)
+	}
+}
+
+func TestCoordinatorIgnoresReportsAfterJobFailed(t *testing.T) {
+	c, err := newCoordinator([]string{"s0", "s1"}, 1, coordinatorOptions{TaskTimeout: testTimeout, MaxAttempts: 1})
+	mustDo(t, err)
+	running := c.requestTask()                 // map 0
+	failAttempt(t, c, c.requestTask(), "boom") // map 1 fails: job over
+	jobErr := c.err()
+
+	completeMap(t, c, running, "loc-0") // late, must not change the outcome
+
+	if c.err() != jobErr {
+		t.Fatalf("err() changed after the job failed: %v", c.err())
+	}
+	assertAssignment(t, c.requestTask(), exitTask, 0, 0)
+}
+
+func TestCoordinatorRejectsInvalidFailures(t *testing.T) {
+	cases := []struct {
+		name string
+		f    failure
+	}{
+		{"zero kind", failure{Task: 0, Attempt: 0}},
+		{"task out of range", failure{Kind: mapTask, Task: 5, Attempt: 0}},
+		{"attempt never handed out", failure{Kind: mapTask, Task: 0, Attempt: 3}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestCoordinator(t, []string{"s0"}, 1)
+			c.requestTask()
+
+			if err := c.reportFailure(tc.f); err == nil {
+				t.Fatalf("reportFailure(%+v): got no error", tc.f)
+			}
+		})
+	}
+}
+
 // ---- Invalid reports ----
 
 func TestCoordinatorRejectsInvalidCompletions(t *testing.T) {
@@ -282,9 +415,15 @@ func runFakeWorker(c *coordinator) error {
 
 func newTestCoordinator(t *testing.T, splits []string, nReduce int) *coordinator {
 	t.Helper()
-	c, err := newCoordinator(splits, nReduce, testTimeout)
+	c, err := newCoordinator(splits, nReduce, coordinatorOptions{TaskTimeout: testTimeout})
 	mustDo(t, err)
 	return c
+}
+
+// failAttempt reports an assignment as failed.
+func failAttempt(t *testing.T, c *coordinator, a assignment, message string) {
+	t.Helper()
+	mustDo(t, c.reportFailure(failure{Kind: a.Kind, Task: a.Task, Attempt: a.Attempt, Err: message}))
 }
 
 // completeMap reports a map assignment as done, with its shuffle location.
