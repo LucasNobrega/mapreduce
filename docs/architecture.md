@@ -71,6 +71,7 @@ stateDiagram-v2
     [*] --> idle
     idle --> running: handed out (attempt n)
     running --> running: timed out, handed out again (attempt n+1)
+    running --> idle: current attempt reported failed
     running --> completed: first completion of any attempt
     completed --> [*]
 ```
@@ -86,10 +87,60 @@ stateDiagram-v2
   ignored. Reducers therefore never see a location change under them.
 - **Validation.** A report that no assignment could have produced (unknown kind, task out of range,
   an attempt never handed out, a map completion without a location) is rejected with an error.
-- **Done.** `done()` returns a channel that is closed once the last reduce task completes, so callers
-  can `select` on it together with cancellation.
+- **Failures.** A worker reports an attempt that failed (Map, Reduce, the input, the shuffle or the
+  output returned an error). If it was the task's current attempt, the task goes back to idle and is
+  handed out at once, without waiting for the timeout. Once a task has failed `MaxAttempts` times
+  (default 4), the whole job fails: an error that comes back every time is a bug in the job or its
+  data, and retrying it forever would only hide it. Timeouts don't count as failures, because a slow
+  worker says nothing about the task.
+- **Done.** `done()` returns a channel that is closed when the job ends, so callers can `select` on it
+  together with cancellation. `err()` then says how it ended: nil after success, or the error of the
+  task that failed too often. Once the job has ended, workers are told to exit and every late report
+  is ignored.
+
+Defaults: a task timeout of 10s and 4 attempts, both adjustable through the coordinator's options.
 
 The coordinator is internal; the public entry point will be `RunCoordinator` *(planned)*.
+
+### Worker (`worker.go`, `merge.go`)
+
+A worker asks the coordinator for a task, runs it, reports how it went, and asks again, until it is
+told to exit. It talks to the coordinator through a small internal interface (request a task, report a
+completion, report a failure), so the same loop works with a coordinator in the same process (today)
+or over the network *(planned)*.
+
+```mermaid
+flowchart LR
+    subgraph map task
+        R[Input.Read split] --> MF[Map] --> P[partition by key] --> SO[sort each partition by key] --> W[Shuffle writer: Commit]
+    end
+    subgraph reduce task
+        RD[Shuffle.Read partition r<br/>from every map location] --> K[k-way merge by key] --> RF[Reduce, once per key] --> O[Output writer: Commit]
+    end
+    W -. location .-> RD
+```
+
+- **Map tasks sort, reduce tasks merge.** A map task sorts each of its partitions by key before
+  committing them, so every partition a reducer reads is already sorted. The reducer then merges them
+  with a heap, holding one record per map task: its memory grows with the number of map tasks, not
+  with the size of its partition. This is the same split of work as Hadoop's sort-and-spill on the map
+  side and merge on the reduce side.
+- **Deterministic order.** The sort is stable, so a key's values keep the order Map emitted them in.
+  The merge breaks ties by map task number. Running a task again therefore gives the same output.
+- **Reduce streams.** Reduce receives a key's values as an iterator straight from the merge. If it
+  stops early, the rest of that key's values are skipped.
+- **Partitioning.** `Job.Partition` picks the reduce task for a key; the default is an FNV-1a hash
+  modulo the number of reduce tasks. A partition number out of range fails the attempt.
+- **Nothing half-written is visible.** Output goes through attempt-scoped writers and is published by
+  `Commit`. Any error before that aborts the writer, and the attempt is reported as failed with the
+  error's text.
+- **Waiting.** When there is nothing free, the worker waits 100ms plus up to 50% random jitter, so idle
+  workers don't all ask again at the same moment.
+- **Stopping.** The loop returns nil when told to exit, the context's error when it is cancelled, and
+  the client's error when the coordinator cannot be reached or a report cannot be delivered.
+
+A map task keeps its whole output in memory while it sorts it. Spilling sorted runs to disk, for
+splits larger than memory, is *(planned)*.
 
 ## Failure handling today
 
@@ -97,7 +148,11 @@ The coordinator is internal; the public entry point will be `RunCoordinator` *(p
 |---|---|
 | Worker crashes mid-task | Its attempt times out and the task is handed out again. |
 | Worker is slow, not dead | Its task is handed out again after the timeout. Whichever attempt completes first wins; the other's output is ignored. |
+| Map, Reduce, input, shuffle or output returns an error | The attempt is aborted and reported as failed, and the task is handed out again at once. |
+| A task fails `MaxAttempts` times | The job fails: `done()` closes and `err()` returns the last error. Workers are told to exit. |
 | Duplicate or late completion report | Ignored. |
+| Any report after the job has ended | Ignored. |
+| Coordinator cannot be reached | The worker returns the error. |
 | Coordinator crashes | The job is lost. *(Durable coordinator state is planned.)* |
 
 Tests control time with `testing/synctest`, so timeout behaviour is tested without real waiting.
@@ -107,11 +162,12 @@ Tests control time with `testing/synctest`, so timeout behaviour is tested witho
 Every push runs the same checks on GitHub Actions that `make check` runs locally: `gofmt`, `go vet`,
 golangci-lint (its standard linters: errcheck, govet, ineffassign, staticcheck, unused) and the unit
 tests with the race detector. The interfaces' contract tests and the coordinator's fake-time tests run
-there too, so a broken guarantee shows up as a red build.
+there too, so a broken guarantee shows up as a red build. The worker is tested against a scripted
+fake coordinator, so each test drives one path of the loop, and once end to end against the real one.
 
 ## Not built yet
 
-- Worker loop and local mode (whole job in one process)
+- Local mode (a whole job in one process, behind a public entry point)
 - RPC over TCP between workers and the coordinator, file input/output, shared-filesystem shuffle
 - Network shuffle (map output served by the mapper), heartbeats, backup tasks for stragglers
 - Chaos testing with fault injection
