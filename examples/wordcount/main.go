@@ -1,7 +1,7 @@
 // Command wordcount counts the words in text files with a coordinator and
 // workers, which can run on different machines sharing a filesystem.
 //
-//	wordcount coordinator [-listen :7070] [-reduces 4] -shuffle DIR -out DIR FILE...
+//	wordcount coordinator [-listen :7070] [-reduces 4] [-task-timeout 10s] -shuffle DIR -out DIR FILE...
 //	wordcount worker -coordinator HOST:7070 -shuffle DIR -out DIR FILE...
 //
 // Every process is given the same files and directories, as paths that work
@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/LucasNobrega/mapreduce/cluster"
 	"github.com/LucasNobrega/mapreduce/file"
@@ -28,7 +29,7 @@ import (
 var errUsage = errors.New("expected the subcommand coordinator or worker")
 
 const usage = `usage:
-  wordcount coordinator [-listen :7070] [-reduces 4] -shuffle DIR -out DIR FILE...
+  wordcount coordinator [-listen :7070] [-reduces 4] [-task-timeout 10s] -shuffle DIR -out DIR FILE...
   wordcount worker -coordinator HOST:PORT -shuffle DIR -out DIR FILE...`
 
 func main() {
@@ -61,6 +62,7 @@ func runCoordinator(ctx context.Context, args []string, stdout io.Writer) error 
 	flags := flag.NewFlagSet("coordinator", flag.ContinueOnError)
 	listen := flags.String("listen", ":7070", "address to listen on for workers")
 	reduces := flags.Int("reduces", 4, "number of reduce tasks, and of output files")
+	taskTimeout := flags.Duration("task-timeout", 10*time.Second, "hand a task out again if its worker is quiet for this long")
 	dirs := addDirFlags(flags)
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -76,7 +78,7 @@ func runCoordinator(ctx context.Context, args []string, stdout io.Writer) error 
 	if _, err := fmt.Fprintf(stdout, "listening on %s\n", l.Addr()); err != nil {
 		return errors.Join(err, l.Close())
 	}
-	jobErr := cluster.RunCoordinator(ctx, cluster.CoordinatorConfig{Listener: l, Input: file.NewInput(flags.Args()...), Reduces: *reduces})
+	jobErr := cluster.RunCoordinator(ctx, cluster.CoordinatorConfig{Listener: l, Input: file.NewInput(flags.Args()...), Reduces: *reduces, TaskTimeout: *taskTimeout})
 	return errors.Join(jobErr, dirs.cleanUp())
 }
 
