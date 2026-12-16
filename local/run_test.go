@@ -96,6 +96,12 @@ func runStopsWhenTheContextIsCancelled(t *testing.T) {
 	go func() { done <- local.Run(ctx, job, cfg) }()
 	<-started
 	cancel()
+	synctest.Wait() // everything that can react to the cancellation has
+	select {
+	case err := <-done:
+		t.Fatalf("Run returned %v while Map was still running", err)
+	default:
+	}
 	close(release) // Map can't be interrupted: Run returns once it does
 
 	if err := <-done; !errors.Is(err, context.Canceled) {
