@@ -99,21 +99,18 @@ func TestServeStopsWhenItsContextEndsAndFreesThePort(t *testing.T) {
 	}
 }
 
+// The same job served again (after its listener failed, say): its workers carry on.
 func TestClientReconnectsWhenTheServerComesBack(t *testing.T) {
-	s := startServer(t, newCoordinator(t, 1, 1))
+	c := newCoordinator(t, 2, 1)
+	s := startServer(t, c)
 	client := newClient(t, s.addr)
-	mustRequest(t, client)
+	mustRequest(t, client) // map task 0
 	s.stop(t)
 
-	startServerAt(t, s.addr, newCoordinator(t, 1, 1))
+	startServerAt(t, s.addr, c)
 
-	// The first call may still find the old, broken connection. It fails as
-	// unreachable, which the worker retries, and the client dials again.
-	if _, err := client.RequestTask(context.Background()); err != nil && !errors.Is(err, worker.ErrUnreachable) {
-		t.Fatalf("first request after the restart = %v, want success or ErrUnreachable", err)
-	}
-	if a := mustRequest(t, client); a.Kind != coordinator.MapTask {
-		t.Fatalf("got %+v from the new server, want a map task", a)
+	if err := requestPastStaleConnection(client); err != nil {
+		t.Fatalf("request after the restart = %v, want map task 1", err)
 	}
 }
 
@@ -219,4 +216,47 @@ func mustDo(t *testing.T, err error) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A coordinator restarted on the same address runs a new job: workers of the
+// old job must be turned away, not handed its tasks.
+func TestAClientOfAnotherJobIsRejected(t *testing.T) {
+	s := startServer(t, newCoordinator(t, 2, 1))
+	client := newClient(t, s.addr)
+	mustRequest(t, client) // the client learns the job
+	s.stop(t)
+	startServerAt(t, s.addr, newCoordinator(t, 2, 1))
+
+	err := requestPastStaleConnection(client)
+
+	if err == nil || errors.Is(err, worker.ErrUnreachable) {
+		t.Fatalf("request from the old job's worker = %v, want a rejection", err)
+	}
+}
+
+func TestReportsWithoutAJobAreRejected(t *testing.T) {
+	c := newCoordinator(t, 1, 1)
+	s := startServer(t, c)
+	first := newClient(t, s.addr)
+	a := mustRequest(t, first)
+	fresh := newClient(t, s.addr) // never asked for a task, so it knows no job
+
+	completed := fresh.ReportCompletion(context.Background(), coordinator.Completion{Kind: a.Kind, Task: a.Task, Attempt: a.Attempt, Location: "loc"})
+	failed := fresh.ReportFailure(context.Background(), coordinator.Failure{Kind: a.Kind, Task: a.Task, Attempt: a.Attempt, Err: "boom"})
+
+	for _, err := range []error{completed, failed} {
+		if err == nil || errors.Is(err, worker.ErrUnreachable) {
+			t.Fatalf("report from a client of no job = %v, want a rejection", err)
+		}
+	}
+}
+
+// requestPastStaleConnection asks for a task, once more if the first call only
+// found the connection to the old server broken.
+func requestPastStaleConnection(client *remote.Client) error {
+	_, err := client.RequestTask(context.Background())
+	if errors.Is(err, worker.ErrUnreachable) {
+		_, err = client.RequestTask(context.Background())
+	}
+	return err
 }

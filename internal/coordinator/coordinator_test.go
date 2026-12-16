@@ -203,3 +203,11 @@ func runFakeWorker(c *Coordinator) error {
 		}
 	}
 }
+
+func TestEveryCoordinatorHasItsOwnJobID(t *testing.T) {
+	a, b := newTestCoordinator(t, []string{"s0"}, 1), newTestCoordinator(t, []string{"s0"}, 1)
+
+	if a.JobID() == "" || a.JobID() == b.JobID() {
+		t.Fatalf("job IDs %q and %q, want two different non-empty IDs", a.JobID(), b.JobID())
+	}
+}

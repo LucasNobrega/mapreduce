@@ -100,3 +100,24 @@ func TestOutputFilesAreReadableByEveryone(t *testing.T) {
 
 	assertMode(t, filepath.Join(dir, "part-00000"), 0o644)
 }
+
+func TestOutputRemoveTempRemovesOnlyUnfinishedAttempts(t *testing.T) {
+	dir := t.TempDir()
+	o := newOutput(t, dir)
+	unfinished, err := o.Create(0, 0) // a worker that died before Commit
+	mustDo(t, err)
+	mustDo(t, unfinished.Write(mapreduce.KeyValue{Key: "a", Value: "1"}))
+	writeResult(t, o, 1, mapreduce.KeyValue{Key: "b", Value: "2"})
+
+	mustDo(t, o.RemoveTemp())
+
+	assertEntries(t, dir, "part-00001")
+}
+
+func writeResult(t *testing.T, o *file.Output, reduceTask int, kv mapreduce.KeyValue) {
+	t.Helper()
+	w, err := o.Create(reduceTask, 0)
+	mustDo(t, err)
+	mustDo(t, w.Write(kv))
+	mustDo(t, w.Commit())
+}
