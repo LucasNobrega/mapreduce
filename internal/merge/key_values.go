@@ -1,8 +1,8 @@
-package mapreduce
+package merge
 
 // keyValues is the values of one key, read from the front of a merge.
 type keyValues struct {
-	merge *sortedMerge
+	merge *Merge
 	key   string
 }
 

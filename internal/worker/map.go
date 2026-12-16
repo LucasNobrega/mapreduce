@@ -1,10 +1,15 @@
-package mapreduce
+package worker
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/LucasNobrega/mapreduce"
+	"github.com/LucasNobrega/mapreduce/internal/coordinator"
+)
 
 // runMap calls Map on every record of the split, sorts each partition by key,
 // and commits the partitions to the shuffle. It returns where they were committed.
-func (w *worker) runMap(a assignment) (string, error) {
+func (w *Worker) runMap(a coordinator.Assignment) (string, error) {
 	partitions, err := w.mapSplit(a.Split, a.NReduce)
 	if err != nil {
 		return "", err
@@ -14,13 +19,13 @@ func (w *worker) runMap(a assignment) (string, error) {
 }
 
 // mapSplit calls Map on every record of the split and gathers what it emits, by partition.
-func (w *worker) mapSplit(split string, nReduce int) ([][]KeyValue, error) {
+func (w *Worker) mapSplit(split string, nReduce int) ([][]mapreduce.KeyValue, error) {
 	out := newMapOutput(w.partitionFunc(), nReduce)
-	for kv, err := range w.input.Read(split) {
+	for kv, err := range w.Input.Read(split) {
 		if err != nil {
 			return nil, err
 		}
-		if err := w.job.Map(kv.Key, kv.Value, out.emit); err != nil {
+		if err := w.Job.Map(kv.Key, kv.Value, out.emit); err != nil {
 			return nil, fmt.Errorf("map record %q: %w", kv.Key, err)
 		}
 		if out.err != nil {
@@ -30,16 +35,16 @@ func (w *worker) mapSplit(split string, nReduce int) ([][]KeyValue, error) {
 	return out.partitions, nil
 }
 
-func (w *worker) partitionFunc() PartitionFunc {
-	if w.job.Partition != nil {
-		return w.job.Partition
+func (w *Worker) partitionFunc() mapreduce.PartitionFunc {
+	if w.Job.Partition != nil {
+		return w.Job.Partition
 	}
 	return hashPartition
 }
 
 // writeShuffle writes every partition under this attempt and commits them together.
-func (w *worker) writeShuffle(a assignment, partitions [][]KeyValue) (string, error) {
-	writer, err := w.shuffle.Create(a.Task, a.Attempt)
+func (w *Worker) writeShuffle(a coordinator.Assignment, partitions [][]mapreduce.KeyValue) (string, error) {
+	writer, err := w.Shuffle.Create(a.Task, a.Attempt)
 	if err != nil {
 		return "", err
 	}

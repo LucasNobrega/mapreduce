@@ -1,13 +1,14 @@
 # make test                            unit tests of the library (the default)
-# make test RUN="-run MemoryShuffle"   only the tests matching a pattern
+# make test RUN="-run Shuffle"         only the tests matching a pattern
 # make check                           everything CI runs: fmt-check, vet, lint, test
 # make mr                              the old lab tests (removed in MR-11)
 RACE=-race
 GOLANGCI_LINT_VERSION=v2.16.0
 
-# Root package only for now: ./... also picks up the old prototype's main/ and
+# The library's packages. ./... would also pick up the old prototype's main/ and
 # mrapps/, which don't build that way. Switch to ./... once they're gone.
-PKGS=.
+DIRS=. memory plugtest internal
+PKGS=. ./memory/... ./plugtest/... ./internal/...
 
 test:
 	go test $(RACE) $(RUN) $(PKGS)
@@ -15,7 +16,7 @@ test:
 check: fmt-check vet lint test
 
 fmt-check:
-	@unformatted=$$(gofmt -l *.go); \
+	@unformatted=$$(gofmt -l *.go $(filter-out .,$(DIRS))); \
 	if [ -n "$$unformatted" ]; then echo "not gofmt-ed (run gofmt -w):"; echo "$$unformatted"; exit 1; fi
 
 vet:

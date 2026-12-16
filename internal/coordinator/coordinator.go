@@ -1,0 +1,128 @@
+// Package coordinator hands out map and reduce tasks to workers, hands a task
+// out again when its worker goes quiet or reports it failed, and records where
+// each map task's output was committed. Workers pull work: they ask for a
+// task, run it, and report how it went.
+package coordinator
+
+import (
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+)
+
+type Coordinator struct {
+	mu          sync.Mutex
+	mapTasks    []task
+	reduceTasks []task
+	timeout     time.Duration
+	maxAttempts int
+	finished    chan struct{} // closed when the job ends: every reduce task completed, or one task failed too often
+	jobErr      error         // why the job failed; nil while running and after success
+}
+
+// New returns a coordinator with one map task per split and nReduce reduce tasks.
+func New(splits []string, nReduce int, opts Options) (*Coordinator, error) {
+	if nReduce < 1 {
+		return nil, fmt.Errorf("coordinator: need at least 1 reduce task, got %d", nReduce)
+	}
+	if opts.TaskTimeout < 0 || opts.MaxAttempts < 0 {
+		return nil, fmt.Errorf("coordinator: options must not be negative, got %+v", opts)
+	}
+	c := &Coordinator{
+		mapTasks:    make([]task, len(splits)),
+		reduceTasks: make([]task, nReduce),
+		timeout:     orDefault(opts.TaskTimeout, defaultTaskTimeout),
+		maxAttempts: orDefault(opts.MaxAttempts, defaultMaxAttempts),
+		finished:    make(chan struct{}),
+	}
+	for i, split := range splits {
+		c.mapTasks[i].split = split
+	}
+	return c, nil
+}
+
+// RequestTask gives the calling worker its next task: map tasks first, reduce
+// tasks once every map has completed, and exit once the job has ended. When
+// every unfinished task of the current phase is already running, the worker is
+// told to wait.
+func (c *Coordinator) RequestTask() Assignment {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	switch {
+	case c.jobOver():
+		return Assignment{Kind: ExitTask}
+	case !allCompleted(c.mapTasks): // a reducer needs the output of every map task
+		return c.startNext(MapTask, c.mapTasks)
+	default:
+		return c.startNext(ReduceTask, c.reduceTasks)
+	}
+}
+
+// ReportCompletion records that one attempt of a task has finished. The first
+// completion of a task wins and fixes its output location; later completions
+// are ignored. A report that no assignment could have produced is an error.
+func (c *Coordinator) ReportCompletion(done Completion) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if done.Kind == MapTask && done.Location == "" {
+		return errors.New("coordinator: map completion without an output location")
+	}
+	t, err := c.taskFor(done.Kind, done.Task, done.Attempt)
+	if err != nil {
+		return err
+	}
+	if c.jobOver() || t.state == completed {
+		return nil // too late: the job has ended, or another attempt got there first
+	}
+
+	t.state = completed
+	t.location = done.Location
+	if done.Kind == ReduceTask && allCompleted(c.reduceTasks) {
+		c.endJob(nil)
+	}
+	return nil
+}
+
+// ReportFailure records that one attempt of a task has failed. If it was the
+// task's current attempt, the task is handed out again at once. A task that
+// fails maxAttempts times fails the whole job. Failures of a completed task, or
+// after the job has ended, are ignored. A report that no assignment could have
+// produced is an error.
+func (c *Coordinator) ReportFailure(f Failure) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	t, err := c.taskFor(f.Kind, f.Task, f.Attempt)
+	if err != nil {
+		return err
+	}
+	if c.jobOver() || t.state == completed {
+		return nil
+	}
+
+	t.failures++
+	if t.failures >= c.maxAttempts {
+		c.endJob(fmt.Errorf("mapreduce: %v task %d failed %d times, last error: %s", f.Kind, f.Task, t.failures, f.Err))
+		return nil
+	}
+	if isCurrentAttempt(t, f.Attempt) {
+		t.state = idle // no point waiting for the timeout: nobody is working on it
+	}
+	return nil
+}
+
+// Done returns a channel that is closed when the job has ended, either because
+// every task completed or because one failed too often. Err says which.
+func (c *Coordinator) Done() <-chan struct{} {
+	return c.finished
+}
+
+// Err returns nil while the job runs and after it succeeds, and the reason once it has failed.
+func (c *Coordinator) Err() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.jobErr
+}

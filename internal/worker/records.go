@@ -1,12 +1,14 @@
-package mapreduce
+package worker
 
 import (
 	"hash/fnv"
 	"slices"
 	"strings"
+
+	"github.com/LucasNobrega/mapreduce"
 )
 
-// hashPartition is the default PartitionFunc: an FNV-1a hash of the key, modulo nReduce.
+// hashPartition is the default mapreduce.PartitionFunc: an FNV-1a hash of the key, modulo nReduce.
 func hashPartition(key string, nReduce int) int {
 	h := fnv.New32a()
 	h.Write([]byte(key)) // a hash never returns a write error
@@ -14,13 +16,13 @@ func hashPartition(key string, nReduce int) int {
 }
 
 // ponytail: each map task holds its whole output in memory to sort it; spill sorted runs to disk when splits outgrow RAM.
-func sortEachByKey(partitions [][]KeyValue) {
+func sortEachByKey(partitions [][]mapreduce.KeyValue) {
 	for _, records := range partitions {
 		slices.SortStableFunc(records, byKey) // stable: a key's values keep the order Map emitted them in
 	}
 }
 
-func byKey(a, b KeyValue) int {
+func byKey(a, b mapreduce.KeyValue) int {
 	return strings.Compare(a.Key, b.Key)
 }
 
