@@ -38,3 +38,18 @@ func (o *Output) Create(reduceTask, attempt int) (mapreduce.OutputWriter, error)
 	}
 	return newOutputWriter(f, filepath.Join(o.dir, final)), nil
 }
+
+// RemoveTemp removes the temporary files of attempts that never committed or
+// aborted, such as those of workers that crashed mid-task. Call it once the job
+// is over: an attempt still running would lose its file.
+func (o *Output) RemoveTemp() error {
+	temps, err := filepath.Glob(filepath.Join(o.dir, ".tmp-*"))
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, temp := range temps {
+		errs = append(errs, os.Remove(temp))
+	}
+	return errors.Join(errs...)
+}
