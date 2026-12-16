@@ -220,6 +220,3 @@ fake coordinator, so each test drives one path of the loop, and once end to end 
 - RPC over TCP between workers and the coordinator, file input/output, shared-filesystem shuffle
 - Network shuffle (map output served by the mapper), heartbeats, backup tasks for stragglers
 - Chaos testing with fault injection
-
-The directories `mr/`, `main/` and `mrapps/` hold an earlier prototype. They will be removed once the
-library covers the same ground.

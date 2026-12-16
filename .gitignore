@@ -36,12 +36,5 @@ go.work.sum
 # Local drafts (files starting with _ in docs/)
 docs/_*
 
-# Lab build outputs
-main/mrsequential
-main/mrcoordinator
-main/mrworker
-mr/mr-tmp-*/
-mr-out-*
-
 # Reference paper (link it from the README instead)
 mapreduce-osdi04.pdf
