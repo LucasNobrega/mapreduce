@@ -102,7 +102,7 @@ Defaults: a task timeout of 10s and 4 attempts, both adjustable through the coor
 
 The coordinator is internal; the public entry point will be `RunCoordinator` *(planned)*.
 
-### Worker (`worker.go`, `merge.go`)
+### Worker (`worker*.go`, `merge*.go`)
 
 A worker asks the coordinator for a task, runs it, reports how it went, and asks again, until it is
 told to exit. It talks to the coordinator through a small internal interface (request a task, report a

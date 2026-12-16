@@ -15,14 +15,6 @@ type sortedMerge struct {
 	err   error     // the first error a stream returned; the merge ends there
 }
 
-// mergeHead is the next record of one stream, and how to pull the one after it.
-type mergeHead struct {
-	kv     KeyValue
-	stream int
-	next   func() (KeyValue, error, bool)
-	stop   func()
-}
-
 func newSortedMerge(streams []iter.Seq2[KeyValue, error]) *sortedMerge {
 	m := &sortedMerge{}
 	for i, stream := range streams {
@@ -96,41 +88,4 @@ func (m *sortedMerge) fail(h *mergeHead, err error) {
 	if m.err == nil {
 		m.err = err
 	}
-}
-
-// keyValues is the values of one key, read from the front of a merge.
-type keyValues struct {
-	merge *sortedMerge
-	key   string
-}
-
-func (v keyValues) all(yield func(string) bool) {
-	for v.merge.hasKey(v.key) {
-		if !yield(v.merge.take().Value) {
-			return
-		}
-	}
-}
-
-// mergeHeap orders stream heads by key, then by stream, for container/heap.
-type mergeHeap []*mergeHead
-
-func (h mergeHeap) Len() int { return len(h) }
-
-func (h mergeHeap) Less(i, j int) bool {
-	if h[i].kv.Key != h[j].kv.Key {
-		return h[i].kv.Key < h[j].kv.Key
-	}
-	return h[i].stream < h[j].stream
-}
-
-func (h mergeHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
-
-func (h *mergeHeap) Push(x any) { *h = append(*h, x.(*mergeHead)) }
-
-func (h *mergeHeap) Pop() any {
-	old := *h
-	last := old[len(old)-1]
-	*h = old[:len(old)-1]
-	return last
 }
