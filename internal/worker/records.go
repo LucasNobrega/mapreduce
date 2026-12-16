@@ -1,7 +1,9 @@
 package worker
 
 import (
+	"fmt"
 	"hash/fnv"
+	"runtime/debug"
 	"slices"
 	"strings"
 
@@ -31,4 +33,12 @@ func byKey(a, b mapreduce.KeyValue) int {
 // the attempt has either committed or failed, and cleanup cannot change that.
 func abort(writer interface{ Abort() error }) {
 	_ = writer.Abort()
+}
+
+// recoverAsError turns a panic into an error carrying the panic value and the
+// stack, so a bug in one task fails that attempt instead of the whole process.
+func recoverAsError(err *error) {
+	if p := recover(); p != nil {
+		*err = fmt.Errorf("panic: %v\n%s", p, debug.Stack())
+	}
 }

@@ -66,8 +66,10 @@ func (w *Worker) runAndReport(ctx context.Context, a coordinator.Assignment) err
 	return w.Coordinator.ReportCompletion(ctx, coordinator.Completion{Kind: a.Kind, Task: a.Task, Attempt: a.Attempt, Location: location})
 }
 
-// runTask runs a map or reduce task. A map task returns where its output was committed.
+// runTask runs a map or reduce task. A map task returns where its output was
+// committed. A panic in user code or a plug-in fails the task, like an error.
 func (w *Worker) runTask(a coordinator.Assignment) (location string, err error) {
+	defer recoverAsError(&err)
 	if a.Kind == coordinator.MapTask {
 		return w.runMap(a)
 	}

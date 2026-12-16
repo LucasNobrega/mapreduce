@@ -7,8 +7,8 @@ GOLANGCI_LINT_VERSION=v2.16.0
 
 # The library's packages. ./... would also pick up the old prototype's main/ and
 # mrapps/, which don't build that way. Switch to ./... once they're gone.
-DIRS=. memory plugtest internal
-PKGS=. ./memory/... ./plugtest/... ./internal/...
+DIRS=. memory plugtest internal local
+PKGS=. ./memory/... ./plugtest/... ./internal/... ./local/...
 
 test:
 	go test $(RACE) $(RUN) $(PKGS)

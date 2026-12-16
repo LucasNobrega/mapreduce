@@ -32,6 +32,7 @@ never has to know where workers live, and a dead worker simply stops asking.
 mapreduce/            the contract: KeyValue, Job, Input, Shuffle, Output
 ├── memory/           in-memory Input, Shuffle and Output
 ├── plugtest/         contract tests that any Input/Shuffle/Output implementation can run
+├── local/            runs a whole job in one process
 └── internal/
     ├── coordinator/  hands out tasks, tracks attempts, decides when the job is over
     ├── worker/       runs map and reduce tasks for a coordinator
@@ -42,8 +43,8 @@ The root package holds only types and interfaces, and imports nothing from the m
 else imports it, so there are no import cycles, and an implementation of a plug-in point (an S3
 shuffle, say) only needs the root package. This is how Apache Beam's Go SDK is laid out: the `beam`
 package defines pipelines, and runners live in packages of their own. The coordinator, the worker and
-the merge are under `internal/`, so they can change freely until the public entry points that will run
-them are designed.
+the merge are under `internal/`, so they can change freely; users reach them through entry points such as
+`local.Run`.
 
 ## Components
 
@@ -156,11 +157,38 @@ flowchart LR
   error's text.
 - **Waiting.** When there is nothing free, the worker waits 100ms plus up to 50% random jitter, so idle
   workers don't all ask again at the same moment.
+- **Panics are failures.** A panic in Map, Reduce, Partition or a plug-in is recovered and reported as
+  a failed attempt, with the panic value and the stack. One bad record can't take the process down,
+  and a task that panics every time fails the job after `MaxAttempts`, like any other error.
 - **Stopping.** The loop returns nil when told to exit, the context's error when it is cancelled, and
   the client's error when the coordinator cannot be reached or a report cannot be delivered.
 
 A map task keeps its whole output in memory while it sorts it. Spilling sorted runs to disk, for
 splits larger than memory, is *(planned)*.
+
+### Local mode (`local`)
+
+```go
+err := local.Run(ctx, job, local.Config{
+    Input:   input,   // required
+    Output:  output,  // required; read the results from here
+    Reduces: 4,       // required
+    // Shuffle (default: in memory), Workers (default: one per CPU), TaskTimeout, MaxAttempts
+})
+```
+
+`Run` starts a coordinator and a pool of worker goroutines in the calling process, and returns when
+the job is over: nil on success, the error of the task that failed too often, or the context's error.
+
+- **Nothing outlives `Run`.** It waits for every goroutine it started before returning, so the Output
+  is final and no user code is still running when it returns. Map and Reduce take no context, so
+  cancellation takes effect between tasks: a Map that never returns makes `Run` wait forever.
+- **Results go to the Output.** `Run` returns only an error; the results are wherever the Output put
+  them. The same holds for any Output, and memory use doesn't grow with the size of the result.
+- **Bad config is an error.** A missing Input, Output, Map or Reduce, or fewer than one reduce task,
+  is reported before anything starts.
+- **Workers that die.** If a worker goroutine stops mid-task, its task times out and another worker
+  runs it. If every worker stops before the job is over, `Run` returns an error instead of waiting.
 
 ## Failure handling today
 
@@ -168,11 +196,13 @@ splits larger than memory, is *(planned)*.
 |---|---|
 | Worker crashes mid-task | Its attempt times out and the task is handed out again. |
 | Worker is slow, not dead | Its task is handed out again after the timeout. Whichever attempt completes first wins; the other's output is ignored. |
-| Map, Reduce, input, shuffle or output returns an error | The attempt is aborted and reported as failed, and the task is handed out again at once. |
+| Map, Reduce, input, shuffle or output returns an error, or panics | The attempt is aborted and reported as failed, and the task is handed out again at once. |
 | A task fails `MaxAttempts` times | The job fails: `Done()` closes and `Err()` returns the last error. Workers are told to exit. |
 | Duplicate or late completion report | Ignored. |
 | Any report after the job has ended | Ignored. |
 | Coordinator cannot be reached | The worker returns the error. |
+| Every worker stops before the job is over (local mode) | `Run` returns an error. |
+| The caller cancels the context (local mode) | Workers stop between tasks; `Run` waits for them, then returns the context's error. |
 | Coordinator crashes | The job is lost. *(Durable coordinator state is planned.)* |
 
 Tests control time with `testing/synctest`, so timeout behaviour is tested without real waiting.
@@ -187,7 +217,6 @@ fake coordinator, so each test drives one path of the loop, and once end to end 
 
 ## Not built yet
 
-- Local mode (a whole job in one process, behind a public entry point)
 - RPC over TCP between workers and the coordinator, file input/output, shared-filesystem shuffle
 - Network shuffle (map output served by the mapper), heartbeats, backup tasks for stragglers
 - Chaos testing with fault injection
