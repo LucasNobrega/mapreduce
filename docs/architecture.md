@@ -102,6 +102,13 @@ The coordinator is internal; the public entry point will be `RunCoordinator` *(p
 
 Tests control time with `testing/synctest`, so timeout behaviour is tested without real waiting.
 
+## Quality checks
+
+Every push runs the same checks on GitHub Actions that `make check` runs locally: `gofmt`, `go vet`,
+golangci-lint (its standard linters: errcheck, govet, ineffassign, staticcheck, unused) and the unit
+tests with the race detector. The interfaces' contract tests and the coordinator's fake-time tests run
+there too, so a broken guarantee shows up as a red build.
+
 ## Not built yet
 
 - Worker loop and local mode (whole job in one process)
