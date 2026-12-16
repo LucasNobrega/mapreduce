@@ -36,6 +36,7 @@ mapreduce/            the contract: KeyValue, Job, Input, Shuffle, Output
 └── internal/
     ├── coordinator/  hands out tasks, tracks attempts, decides when the job is over
     ├── worker/       runs map and reduce tasks for a coordinator
+    ├── remote/       the coordinator and its workers over the network (net/rpc over TCP)
     └── merge/        k-way merge of sorted streams
 ```
 
@@ -92,7 +93,7 @@ stateDiagram-v2
     [*] --> idle
     idle --> running: handed out (attempt n)
     running --> running: timed out, handed out again (attempt n+1)
-    running --> idle: current attempt reported failed
+    running --> idle: running attempt reported failed
     running --> completed: first completion of any attempt
     completed --> [*]
 ```
@@ -109,8 +110,10 @@ stateDiagram-v2
 - **Validation.** A report that no assignment could have produced (unknown kind, task out of range,
   an attempt never handed out, a map completion without a location) is rejected with an error.
 - **Failures.** A worker reports an attempt that failed (Map, Reduce, the input, the shuffle or the
-  output returned an error). If it was the task's current attempt, the task goes back to idle and is
-  handed out at once, without waiting for the timeout. Once a task has failed `MaxAttempts` times
+  output returned an error). A failure counts only if it comes from the attempt that is running: the
+  task goes back to idle and is handed out at once, without waiting for the timeout. Any other failure
+  report is ignored, so a report sent twice over the network counts once, and so does a failure from
+  an attempt that had already timed out and been replaced. Once a task has failed `MaxAttempts` times
   (default 4), the whole job fails: an error that comes back every time is a bug in the job or its
   data, and retrying it forever would only hide it. Timeouts don't count as failures, because a slow
   worker says nothing about the task.
@@ -128,7 +131,7 @@ A public entry point that runs a coordinator is *(planned)*.
 A worker asks the coordinator for a task, runs it, reports how it went, and asks again, until it is
 told to exit. It talks to the coordinator through a small interface, `CoordinatorClient` (request a
 task, report a completion, report a failure), so the same loop works with a coordinator in the same
-process (`LocalClient`, today) or over the network *(planned)*.
+process (`LocalClient`) or in another one (`remote.Client`, below).
 
 ```mermaid
 flowchart LR
@@ -160,8 +163,14 @@ flowchart LR
 - **Panics are failures.** A panic in Map, Reduce, Partition or a plug-in is recovered and reported as
   a failed attempt, with the panic value and the stack. One bad record can't take the process down,
   and a task that panics every time fails the job after `MaxAttempts`, like any other error.
+- **Unreachable coordinator.** A call that fails on the network is tried again, waiting 50ms, then
+  twice as long each time up to 1s, plus jitter. After 10s of failures on the same call (`RetryFor`),
+  the worker gives up. Workers share a network, so a blip reaches all of them at once; giving up at
+  the first error would leave nobody to run the job. Sending a call twice is safe: the coordinator
+  ignores repeated reports, and a task whose assignment was lost on the way is handed out again when
+  it times out. A call the coordinator *rejects* is not retried.
 - **Stopping.** The loop returns nil when told to exit, the context's error when it is cancelled, and
-  the client's error when the coordinator cannot be reached or a report cannot be delivered.
+  the client's error when the coordinator rejects a call or stays unreachable.
 
 A map task keeps its whole output in memory while it sorts it. Spilling sorted runs to disk, for
 splits larger than memory, is *(planned)*.
@@ -190,6 +199,26 @@ the job is over: nil on success, the error of the task that failed too often, or
 - **Workers that die.** If a worker goroutine stops mid-task, its task times out and another worker
   runs it. If every worker stops before the job is over, `Run` returns an error instead of waiting.
 
+### Network transport (`internal/remote`)
+
+`remote.Serve(ctx, listener, coordinator)` answers workers' calls with `net/rpc` over TCP, and
+`remote.Client` is the worker's side of it, another `CoordinatorClient`.
+
+- **Only three methods on the wire.** The server registers a small handler type with the three calls
+  (request a task, report a completion, report a failure), not the coordinator itself.
+- **Every call has a deadline.** `net/rpc` takes no context, so the client waits for the reply, the
+  caller's context, or a per-call timeout (5s), whichever comes first. A coordinator machine that
+  vanishes without closing its connections can't hang a worker. After a timeout or a broken
+  connection, the client drops the connection and dials again on the next call.
+- **Network error or rejection.** A call that fails on the network comes back wrapping
+  `worker.ErrUnreachable`, which the worker retries. An error returned by the coordinator comes back
+  as it is, and isn't retried.
+- **Fresh replies.** gob leaves zero fields out of a message, so decoding into a reused struct would
+  keep values from the previous reply (task 7, then task 0, would still say 7). Every call decodes into
+  a new value.
+- **Stopping.** When its context ends, `Serve` closes the listener and every open connection, waits
+  for their goroutines, and returns; the port is free again.
+
 ## Failure handling today
 
 | Failure | What happens |
@@ -199,8 +228,11 @@ the job is over: nil on success, the error of the task that failed too often, or
 | Map, Reduce, input, shuffle or output returns an error, or panics | The attempt is aborted and reported as failed, and the task is handed out again at once. |
 | A task fails `MaxAttempts` times | The job fails: `Done()` closes and `Err()` returns the last error. Workers are told to exit. |
 | Duplicate or late completion report | Ignored. |
+| Duplicate failure report, or one from an attempt that was replaced | Ignored: only the running attempt's failure counts. |
 | Any report after the job has ended | Ignored. |
-| Coordinator cannot be reached | The worker returns the error. |
+| A call to the coordinator fails on the network | The worker tries again with growing waits; after 10s on the same call it returns the error. |
+| The coordinator stops answering on an open connection | The call times out after 5s and counts as a network failure. |
+| The coordinator rejects a call | The worker returns the error at once. |
 | Every worker stops before the job is over (local mode) | `Run` returns an error. |
 | The caller cancels the context (local mode) | Workers stop between tasks; `Run` waits for them, then returns the context's error. |
 | Coordinator crashes | The job is lost. *(Durable coordinator state is planned.)* |
@@ -213,10 +245,12 @@ Every push runs the same checks on GitHub Actions that `make check` runs locally
 golangci-lint (its standard linters: errcheck, govet, ineffassign, staticcheck, unused) and the unit
 tests with the race detector. The interfaces' contract tests and the coordinator's fake-time tests run
 there too, so a broken guarantee shows up as a red build. The worker is tested against a scripted
-fake coordinator, so each test drives one path of the loop, and once end to end against the real one.
+fake coordinator, so each test drives one path of the loop, and end to end against the real one, both
+in the same process and over RPC on a local port.
 
 ## Not built yet
 
-- RPC over TCP between workers and the coordinator, file input/output, shared-filesystem shuffle
+- File input/output, shared-filesystem shuffle, and entry points that run a coordinator or a worker
+  as its own process
 - Network shuffle (map output served by the mapper), heartbeats, backup tasks for stragglers
 - Chaos testing with fault injection
