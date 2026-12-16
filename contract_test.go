@@ -120,7 +120,8 @@ func shuffleReaderCanStopEarly(t *testing.T, s Shuffle) {
 	loc := writeShuffle(t, s, 0, 0, map[int][]KeyValue{0: all})
 
 	// An iterator that ignores the stop signal makes this loop panic.
-	for range s.Read(loc, 0) {
+	for _, err := range s.Read(loc, 0) {
+		mustDo(t, err)
 		break
 	}
 
