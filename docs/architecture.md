@@ -31,6 +31,7 @@ never has to know where workers live, and a dead worker simply stops asking.
 ```
 mapreduce/            the contract: KeyValue, Job, Input, Shuffle, Output
 ├── memory/           in-memory Input, Shuffle and Output
+├── file/             text-file Input, shared-filesystem Shuffle, key<TAB>value file Output
 ├── plugtest/         contract tests that any Input/Shuffle/Output implementation can run
 ├── local/            runs a whole job in one process
 └── internal/
@@ -67,9 +68,9 @@ type Job struct {
 
 | Interface | Role | Implementations |
 |---|---|---|
-| `Input` | Lists splits (one per map task) and reads the records of a split | `memory.Input`; files *(planned)* |
-| `Shuffle` | Stores map output by partition and serves it to reducers | `memory.Shuffle`; shared filesystem, local disk + HTTP, RAM + HTTP *(planned)* |
-| `Output` | Stores the results of each reduce task | `memory.Output`; files *(planned)* |
+| `Input` | Lists splits (one per map task) and reads the records of a split | `memory.Input`; `file.Input` (text lines) |
+| `Shuffle` | Stores map output by partition and serves it to reducers | `memory.Shuffle`; `file.Shuffle` (shared filesystem); local disk + HTTP, RAM + HTTP *(planned)* |
+| `Output` | Stores the results of each reduce task | `memory.Output`; `file.Output` (`key<TAB>value` lines) |
 
 Rules every implementation follows. `plugtest.TestShuffle` and `plugtest.TestOutput` check them, and
 an implementation calls them from its own tests, the way `testing/fstest.TestFS` checks any `fs.FS`:
@@ -83,6 +84,34 @@ an implementation calls them from its own tests, the way `testing/fstest.TestFS`
   `Shuffle.Read(location, partition)`. The coordinator stores M locations, not M×R.
 - **`Durable()`** says whether committed map output survives the death of the worker that wrote it.
   The in-memory shuffle is durable, because the data belongs to the process.
+
+### Files (`file`)
+
+Built for a directory every worker can reach: local disk when everything runs on one machine, NFS or
+EFS across machines.
+
+- **Input.** One split per file, named by its path. A record is one line: the key is
+  `"<path>:<byte offset>"` and the value is the line without `\n` or `\r\n`, the same records as
+  Hadoop's `TextInputFormat`. Lines can be any length. `Read` only opens the files the Input was given,
+  because a split can arrive over the network. Paths must mean the same file on every worker, and the
+  files must not change during the job, or a re-run task could read different records.
+- **Shuffle.** Each map attempt writes into a temporary directory, one file per partition, and
+  `Commit` renames it to `map-<task>-<attempt>` in one step, so reducers see every partition or none.
+  That name is the location: a name, not a full path, so machines can mount the share at different
+  places, and `Read` checks its shape so it can't lead outside the directory. Records are stored as
+  length-prefixed bytes (like Hadoop's IFile), so any key or value comes back exactly, and a file cut
+  short is a read error rather than a shorter partition. Committed files are readable by every user,
+  since workers may run as different users. `Durable()` is true: the files outlive the worker that
+  wrote them.
+- **Output.** Reduce task *r* writes `part-<r, 5 digits>` with one `key<TAB>value` line per record,
+  like Hadoop's `TextOutputFormat`, so results work with `sort`, `grep` and `awk`. A record that
+  wouldn't read back the same (a tab or newline in the key, a newline in the value) fails the task
+  instead. `Commit` renames a temporary file over the final name, so a second attempt leaves one copy.
+- **Cleanup.** `Abort` removes its own temporary files. The output of attempts that lost, and the
+  temporary files of workers that crashed mid-task, stay in the shuffle directory until it is removed
+  when the job is over.
+- **No fsync.** On NFS, closing a file sends it to the server. On one machine's local disk, a crash of
+  the machine also ends the coordinator, so the job is lost anyway.
 
 ### Coordinator (`internal/coordinator`)
 
@@ -172,7 +201,9 @@ flowchart LR
 - **Stopping.** The loop returns nil when told to exit, the context's error when it is cancelled, and
   the client's error when the coordinator rejects a call or stays unreachable.
 
-A map task keeps its whole output in memory while it sorts it. Spilling sorted runs to disk, for
+A reduce task keeps one stream, and with the file shuffle one open file, per map task while it
+merges, so the number of map tasks is bounded by the open-file limit. A merge in several passes is
+*(planned)*. A map task keeps its whole output in memory while it sorts it. Spilling sorted runs to disk, for
 splits larger than memory, is *(planned)*.
 
 ### Local mode (`local`)
@@ -229,6 +260,8 @@ the job is over: nil on success, the error of the task that failed too often, or
 | A task fails `MaxAttempts` times | The job fails: `Done()` closes and `Err()` returns the last error. Workers are told to exit. |
 | Duplicate or late completion report | Ignored. |
 | Duplicate failure report, or one from an attempt that was replaced | Ignored: only the running attempt's failure counts. |
+| A worker dies while writing to the file shuffle or output | Its temporary files are never published or read. In the shuffle directory they go when it is removed; in the output directory they stay, named `.tmp-…`. |
+| A shuffle file is cut short or corrupted | Reading it is an error, so the reduce attempt fails and is retried; it is never read as a shorter partition. |
 | Any report after the job has ended | Ignored. |
 | A call to the coordinator fails on the network | The worker tries again with growing waits; after 10s on the same call it returns the error. |
 | The coordinator stops answering on an open connection | The call times out after 5s and counts as a network failure. |
@@ -250,7 +283,6 @@ in the same process and over RPC on a local port.
 
 ## Not built yet
 
-- File input/output, shared-filesystem shuffle, and entry points that run a coordinator or a worker
-  as its own process
+- Entry points that run a coordinator or a worker as its own process
 - Network shuffle (map output served by the mapper), heartbeats, backup tasks for stragglers
 - Chaos testing with fault injection
