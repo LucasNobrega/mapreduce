@@ -26,6 +26,25 @@ flowchart LR
 Workers **pull** work: they ask the coordinator for a task, run it, and report it done. The coordinator
 never has to know where workers live, and a dead worker simply stops asking.
 
+## Package layout
+
+```
+mapreduce/            the contract: KeyValue, Job, Input, Shuffle, Output
+├── memory/           in-memory Input, Shuffle and Output
+├── plugtest/         contract tests that any Input/Shuffle/Output implementation can run
+└── internal/
+    ├── coordinator/  hands out tasks, tracks attempts, decides when the job is over
+    ├── worker/       runs map and reduce tasks for a coordinator
+    └── merge/        k-way merge of sorted streams
+```
+
+The root package holds only types and interfaces, and imports nothing from the module. Everything
+else imports it, so there are no import cycles, and an implementation of a plug-in point (an S3
+shuffle, say) only needs the root package. This is how Apache Beam's Go SDK is laid out: the `beam`
+package defines pipelines, and runners live in packages of their own. The coordinator, the worker and
+the merge are under `internal/`, so they can change freely until the public entry points that will run
+them are designed.
+
 ## Components
 
 ### Job (`job.go`)
@@ -46,11 +65,12 @@ type Job struct {
 
 | Interface | Role | Implementations |
 |---|---|---|
-| `Input` | Lists splits (one per map task) and reads the records of a split | `MemoryInput`; files *(planned)* |
-| `Shuffle` | Stores map output by partition and serves it to reducers | `MemoryShuffle`; shared filesystem, local disk + HTTP, RAM + HTTP *(planned)* |
-| `Output` | Stores the results of each reduce task | `MemoryOutput`; files *(planned)* |
+| `Input` | Lists splits (one per map task) and reads the records of a split | `memory.Input`; files *(planned)* |
+| `Shuffle` | Stores map output by partition and serves it to reducers | `memory.Shuffle`; shared filesystem, local disk + HTTP, RAM + HTTP *(planned)* |
+| `Output` | Stores the results of each reduce task | `memory.Output`; files *(planned)* |
 
-Rules every implementation follows (enforced by the shared contract tests in `contract_test.go`):
+Rules every implementation follows. `plugtest.TestShuffle` and `plugtest.TestOutput` check them, and
+an implementation calls them from its own tests, the way `testing/fstest.TestFS` checks any `fs.FS`:
 
 - **Splits and locations are opaque strings.** Only the implementation that produced one knows what it
   means (an index, a path, a `host:port`), and strings travel over the network unchanged.
@@ -62,7 +82,7 @@ Rules every implementation follows (enforced by the shared contract tests in `co
 - **`Durable()`** says whether committed map output survives the death of the worker that wrote it.
   The in-memory shuffle is durable, because the data belongs to the process.
 
-### Coordinator (`coordinator.go`)
+### Coordinator (`internal/coordinator`)
 
 Keeps one record per map task and per reduce task, protected by a single mutex.
 
@@ -93,21 +113,21 @@ stateDiagram-v2
   (default 4), the whole job fails: an error that comes back every time is a bug in the job or its
   data, and retrying it forever would only hide it. Timeouts don't count as failures, because a slow
   worker says nothing about the task.
-- **Done.** `done()` returns a channel that is closed when the job ends, so callers can `select` on it
-  together with cancellation. `err()` then says how it ended: nil after success, or the error of the
+- **Done.** `Done()` returns a channel that is closed when the job ends, so callers can `select` on it
+  together with cancellation. `Err()` then says how it ended: nil after success, or the error of the
   task that failed too often. Once the job has ended, workers are told to exit and every late report
   is ignored.
 
 Defaults: a task timeout of 10s and 4 attempts, both adjustable through the coordinator's options.
 
-The coordinator is internal; the public entry point will be `RunCoordinator` *(planned)*.
+A public entry point that runs a coordinator is *(planned)*.
 
-### Worker (`worker*.go`, `merge*.go`)
+### Worker (`internal/worker`, `internal/merge`)
 
 A worker asks the coordinator for a task, runs it, reports how it went, and asks again, until it is
-told to exit. It talks to the coordinator through a small internal interface (request a task, report a
-completion, report a failure), so the same loop works with a coordinator in the same process (today)
-or over the network *(planned)*.
+told to exit. It talks to the coordinator through a small interface, `CoordinatorClient` (request a
+task, report a completion, report a failure), so the same loop works with a coordinator in the same
+process (`LocalClient`, today) or over the network *(planned)*.
 
 ```mermaid
 flowchart LR
@@ -149,7 +169,7 @@ splits larger than memory, is *(planned)*.
 | Worker crashes mid-task | Its attempt times out and the task is handed out again. |
 | Worker is slow, not dead | Its task is handed out again after the timeout. Whichever attempt completes first wins; the other's output is ignored. |
 | Map, Reduce, input, shuffle or output returns an error | The attempt is aborted and reported as failed, and the task is handed out again at once. |
-| A task fails `MaxAttempts` times | The job fails: `done()` closes and `err()` returns the last error. Workers are told to exit. |
+| A task fails `MaxAttempts` times | The job fails: `Done()` closes and `Err()` returns the last error. Workers are told to exit. |
 | Duplicate or late completion report | Ignored. |
 | Any report after the job has ended | Ignored. |
 | Coordinator cannot be reached | The worker returns the error. |
