@@ -35,12 +35,18 @@ func TestWorkerMapKeepsEmitOrderWithinAKey(t *testing.T) {
 	shuffle := NewMemoryShuffle()
 	coord := scripted(assignment{Kind: mapTask, Split: "0", NReduce: 1})
 	w := testWorker(coord, input, shuffle, NewMemoryOutput())
-	w.job.Map = emitOutOfOrder
+	w.job.Map = emitInterleaved
 
 	mustDo(t, w.run(context.Background()))
 
 	location := assertCompletedMap(t, coord, 0, 0)
-	assertPartition(t, shuffle, location, 0, []KeyValue{{"a", "1"}, {"a", "2"}, {"b", "1"}, {"b", "2"}})
+	var want []KeyValue
+	for _, key := range []string{"a", "b"} {
+		for i := range interleavedValues {
+			want = append(want, KeyValue{key, fmt.Sprint(i)})
+		}
+	}
+	assertPartition(t, shuffle, location, 0, want)
 }
 
 func TestWorkerMapDefaultsToHashPartitioning(t *testing.T) {
@@ -158,6 +164,17 @@ func TestWorkerReportsFailureWhenReduceFails(t *testing.T) {
 	}
 }
 
+func TestWorkerReportsFailureWhenOutputWriteFails(t *testing.T) {
+	shuffle := NewMemoryShuffle()
+	loc := commitMapOutput(t, shuffle, 0, []KeyValue{{"a", "1"}})
+	coord := scripted(assignment{Kind: reduceTask, Locations: []string{loc}})
+	w := testWorker(coord, NewMemoryInput(), shuffle, brokenOutput{})
+
+	mustDo(t, w.run(context.Background()))
+
+	assertFailedWith(t, coord, "disk full")
+}
+
 func TestWorkerReportsFailureWhenShuffleReadFails(t *testing.T) {
 	output := NewMemoryOutput()
 	coord := scripted(assignment{Kind: reduceTask, Locations: []string{"no-such-location"}})
@@ -178,17 +195,22 @@ func TestWorkerWaitsAnIntervalPlusJitter(t *testing.T) {
 }
 
 func workerWaitsAnIntervalPlusJitter(t *testing.T) {
-	coord := scripted(assignment{Kind: waitTask}, assignment{Kind: waitTask})
+	coord := scripted(slices.Repeat([]assignment{{Kind: waitTask}}, 10)...)
 	w := testWorker(coord, NewMemoryInput(), NewMemoryShuffle(), NewMemoryOutput())
 	w.waitInterval = time.Second
 
 	mustDo(t, w.run(context.Background()))
 
+	jittered := false
 	for i := 1; i < len(coord.requestedAt); i++ {
 		gap := coord.requestedAt[i].Sub(coord.requestedAt[i-1])
 		if gap < time.Second || gap > 1500*time.Millisecond {
 			t.Fatalf("waited %v between requests, want between 1s and 1.5s", gap)
 		}
+		jittered = jittered || gap > time.Second
+	}
+	if !jittered {
+		t.Fatal("every wait was exactly 1s: no jitter") // odds of this with jitter: about 1 in 10^24
 	}
 }
 
@@ -200,6 +222,7 @@ func workerStopsWhenContextIsCancelled(t *testing.T) {
 	coord := scripted()
 	coord.whenEmpty = assignment{Kind: waitTask} // wait forever
 	w := testWorker(coord, NewMemoryInput(), NewMemoryShuffle(), NewMemoryOutput())
+	w.waitInterval = time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
@@ -281,7 +304,14 @@ func scripted(script ...assignment) *scriptedCoordinator {
 	return &scriptedCoordinator{script: script, whenEmpty: assignment{Kind: exitTask}}
 }
 
+// maxRequests stops a worker that loops without waiting, so such a bug fails
+// the test instead of growing requestedAt until the machine runs out of memory.
+const maxRequests = 1000
+
 func (s *scriptedCoordinator) requestTask(ctx context.Context) (assignment, error) {
+	if len(s.requestedAt) >= maxRequests {
+		return assignment{}, errors.New("scripted coordinator: too many requests, is the worker waiting?")
+	}
 	s.requestedAt = append(s.requestedAt, time.Now())
 	if len(s.script) > 0 {
 		next := s.script[0]
@@ -304,6 +334,17 @@ func (s *scriptedCoordinator) reportFailure(ctx context.Context, f failure) erro
 	return s.reportErr
 }
 
+// brokenOutput is an Output whose writers fail on every write.
+type brokenOutput struct{}
+
+func (brokenOutput) Create(reduceTask, attempt int) (OutputWriter, error) { return brokenWriter{}, nil }
+
+type brokenWriter struct{}
+
+func (brokenWriter) Write(kv KeyValue) error { return errors.New("disk full") }
+func (brokenWriter) Commit() error           { return nil } // the lost writes must still fail the task
+func (brokenWriter) Abort() error            { return nil }
+
 // ---- Jobs used by the tests ----
 
 // testWorker builds a worker running word count: Map emits (word, "1"),
@@ -320,7 +361,7 @@ func testWorker(coord coordinatorClient, input Input, shuffle Shuffle, output Ou
 }
 
 func countWords(key, value string, emit func(key, value string)) error {
-	for _, word := range strings.Fields(value) {
+	for word := range strings.FieldsSeq(value) {
 		emit(word, "1")
 	}
 	return nil
@@ -348,11 +389,16 @@ func firstValueOnly(key string, values iter.Seq[string], emit func(value string)
 	return nil
 }
 
-func emitOutOfOrder(key, value string, emit func(key, value string)) error {
-	emit("b", "1")
-	emit("a", "1")
-	emit("b", "2")
-	emit("a", "2")
+// interleavedValues is above 12, where Go's sort stops using insertion sort,
+// which happens to be stable: an unstable sort would reorder the values.
+const interleavedValues = 20
+
+// emitInterleaved emits b0 a0 b1 a1 ..., so sorting by key must keep each key's values in order.
+func emitInterleaved(key, value string, emit func(key, value string)) error {
+	for i := range interleavedValues {
+		emit("b", fmt.Sprint(i))
+		emit("a", fmt.Sprint(i))
+	}
 	return nil
 }
 
