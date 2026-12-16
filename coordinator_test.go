@@ -1,6 +1,7 @@
 package mapreduce
 
 import (
+	"runtime"
 	"slices"
 	"sync"
 	"testing"
@@ -75,6 +76,14 @@ func TestNewCoordinatorRejectsZeroReduceTasks(t *testing.T) {
 	}
 }
 
+func TestNewCoordinatorRejectsNonPositiveTimeout(t *testing.T) {
+	for _, timeout := range []time.Duration{0, -time.Second} {
+		if _, err := newCoordinator([]string{"s0"}, 1, timeout); err == nil {
+			t.Fatalf("newCoordinator with timeout %v: got no error", timeout)
+		}
+	}
+}
+
 // ---- Finishing ----
 
 func TestCoordinatorSignalsDoneAndExitsWhenAllReducesComplete(t *testing.T) {
@@ -113,7 +122,11 @@ func coordinatorReassignsTaskAfterTimeout(t *testing.T) {
 
 	time.Sleep(testTimeout + time.Millisecond)
 
-	assertAssignment(t, c.requestTask(), mapTask, 0, 1)
+	a := c.requestTask()
+	assertAssignment(t, a, mapTask, 0, 1)
+	if a.Split != "s0" {
+		t.Fatalf("reassigned map has split %q, want %q", a.Split, "s0")
+	}
 }
 
 func TestCoordinatorDoesNotReassignBeforeTimeout(t *testing.T) {
@@ -226,6 +239,35 @@ func TestCoordinatorNeverHandsOutATaskTwiceConcurrently(t *testing.T) {
 			t.Fatalf("got %+v; want each map task exactly once", a)
 		}
 		seen[a.Task] = true
+	}
+}
+
+func TestCoordinatorHandlesRequestsAndReportsConcurrently(t *testing.T) {
+	const workers = 8
+	splits := make([]string, 20)
+	c := newTestCoordinator(t, splits, 5)
+
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() { runFakeWorker(c) })
+	}
+	wg.Wait()
+
+	assertDone(t, c)
+}
+
+// runFakeWorker asks for tasks and reports each one done at once, until told to exit.
+func runFakeWorker(c *coordinator) {
+	for {
+		a := c.requestTask()
+		switch a.Kind {
+		case mapTask, reduceTask:
+			c.reportCompletion(completion{Kind: a.Kind, Task: a.Task, Attempt: a.Attempt, Location: "loc"})
+		case waitTask:
+			runtime.Gosched()
+		case exitTask:
+			return
+		}
 	}
 }
 
