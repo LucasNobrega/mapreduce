@@ -32,3 +32,6 @@ jobs:
 
       - name: Tests (race detector)
         run: make test
+
+      - name: Integration tests (separate processes)
+        run: make integration
