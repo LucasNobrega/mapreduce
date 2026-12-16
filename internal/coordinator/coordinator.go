@@ -86,11 +86,12 @@ func (c *Coordinator) ReportCompletion(done Completion) error {
 	return nil
 }
 
-// ReportFailure records that one attempt of a task has failed. If it was the
-// task's current attempt, the task is handed out again at once. A task that
-// fails maxAttempts times fails the whole job. Failures of a completed task, or
-// after the job has ended, are ignored. A report that no assignment could have
-// produced is an error.
+// ReportFailure records that one attempt of a task has failed. Only the
+// attempt currently running counts: the task is then handed out again at once,
+// and a task that fails maxAttempts times fails the whole job. Every other
+// failure is ignored: a copy of one already counted, one from an attempt that
+// timed out and was replaced, or one that arrives after the task completed or
+// the job ended. A report that no assignment could have produced is an error.
 func (c *Coordinator) ReportFailure(f Failure) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -99,7 +100,7 @@ func (c *Coordinator) ReportFailure(f Failure) error {
 	if err != nil {
 		return err
 	}
-	if c.jobOver() || t.state == completed {
+	if c.jobOver() || t.state != running || !isCurrentAttempt(t, f.Attempt) {
 		return nil
 	}
 
@@ -108,9 +109,7 @@ func (c *Coordinator) ReportFailure(f Failure) error {
 		c.endJob(fmt.Errorf("mapreduce: %v task %d failed %d times, last error: %s", f.Kind, f.Task, t.failures, f.Err))
 		return nil
 	}
-	if isCurrentAttempt(t, f.Attempt) {
-		t.state = idle // no point waiting for the timeout: nobody is working on it
-	}
+	t.state = idle // no point waiting for the timeout: nobody is working on it
 	return nil
 }
 

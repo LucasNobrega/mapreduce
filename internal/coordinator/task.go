@@ -7,7 +7,7 @@ type task struct {
 	state    taskState
 	started  time.Time // when the current attempt was handed out
 	attempts int       // attempts handed out so far, which is also the next attempt number
-	failures int       // attempts reported as failed
+	failures int       // attempts that failed while they were the one running
 	split    string    // map tasks: the input split
 	location string    // map tasks: where the winning attempt's output lives
 }

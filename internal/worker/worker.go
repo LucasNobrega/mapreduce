@@ -28,15 +28,20 @@ type Worker struct {
 	// WaitInterval is how long to wait when the coordinator has no task free,
 	// plus up to 50% random jitter (default 100ms).
 	WaitInterval time.Duration
+
+	// RetryFor is how long a call that keeps failing with ErrUnreachable is
+	// tried again, with growing waits, before Run gives up (default 10s).
+	RetryFor time.Duration
 }
 
 // Run asks for tasks and runs them until the coordinator says the job is over.
-// A task that fails is reported, and the worker carries on. Run returns nil
+// A task that fails is reported, and the worker carries on. A call that can't
+// reach the coordinator is tried again for up to RetryFor. Run returns nil
 // when told to exit, ctx's error when ctx ends, and the client's error when
-// the coordinator cannot be reached.
+// the coordinator turns a call down or stays unreachable.
 func (w *Worker) Run(ctx context.Context) error {
 	for {
-		a, err := w.Coordinator.RequestTask(ctx)
+		a, err := w.requestTask(ctx)
 		if err != nil {
 			return err
 		}
@@ -61,9 +66,9 @@ func (w *Worker) Run(ctx context.Context) error {
 func (w *Worker) runAndReport(ctx context.Context, a coordinator.Assignment) error {
 	location, err := w.runTask(a)
 	if err != nil {
-		return w.Coordinator.ReportFailure(ctx, coordinator.Failure{Kind: a.Kind, Task: a.Task, Attempt: a.Attempt, Err: err.Error()})
+		return w.reportFailure(ctx, coordinator.Failure{Kind: a.Kind, Task: a.Task, Attempt: a.Attempt, Err: err.Error()})
 	}
-	return w.Coordinator.ReportCompletion(ctx, coordinator.Completion{Kind: a.Kind, Task: a.Task, Attempt: a.Attempt, Location: location})
+	return w.reportCompletion(ctx, coordinator.Completion{Kind: a.Kind, Task: a.Task, Attempt: a.Attempt, Location: location})
 }
 
 // runTask runs a map or reduce task. A map task returns where its output was
