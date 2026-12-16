@@ -290,13 +290,14 @@ sequenceDiagram
   error at once, not a worker retrying an empty address.
 
 `examples/wordcount` runs both sides from the command line: words are runs of letters, lowercased,
-and every process gets the same files and directories.
+and every process gets the same files and directories. Its coordinator takes `-listen`, `-reduces`
+and `-task-timeout`.
 
 ## Failure handling today
 
 | Failure | What happens |
 |---|---|
-| Worker crashes mid-task | Its attempt times out and the task is handed out again. |
+| Worker crashes mid-task | Its attempt times out and the task is handed out again. Tested with a worker process killed by `SIGKILL` inside Map. |
 | Worker is slow, not dead | Its task is handed out again after the timeout. Whichever attempt completes first wins; the other's output is ignored. |
 | Map, Reduce, input, shuffle or output returns an error, or panics | The attempt is aborted and reported as failed, and the task is handed out again at once. |
 | A task fails `MaxAttempts` times | The job fails: `Done()` closes and `Err()` returns the last error. Workers are told to exit. |
@@ -324,6 +325,13 @@ tests with the race detector. The interfaces' contract tests and the coordinator
 there too, so a broken guarantee shows up as a red build. The worker is tested against a scripted
 fake coordinator, so each test drives one path of the loop, and end to end against the real one, both
 in the same process and over RPC on a local port.
+
+Integration tests (`make integration`, a CI step of its own) build the word count example and run it
+as real processes: a coordinator and three workers on generated files, and again with a worker killed
+by `SIGKILL` while it is inside Map. A goroutine can't die that way, with no deferred call, no abort
+and no last report. To be sure the kill lands mid-task, the victim is a small helper worker whose Map
+prints a line and then hangs; the test kills it once it sees the line, and two real workers finish the
+job after the task times out. `make test` passes `-short`, which skips these.
 
 ## Not built yet
 
