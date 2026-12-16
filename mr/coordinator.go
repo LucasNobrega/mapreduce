@@ -12,23 +12,13 @@ import (
 )
 
 type Coordinator struct {
-	// Your definitions here.
 	mapTasks    []Task
 	reduceTasks []Task
 
 	mtx sync.Mutex
 }
 
-// Your code here -- RPC handlers for the worker to call.
-
-// an example RPC handler.
-//
-// the RPC argument and reply types are defined in rpc.go.
-func (c *Coordinator) Example(args *ExampleArgs, reply *ExampleReply) error {
-	reply.Y = args.X + 1
-	return nil
-}
-
+// TaskRequest is the RPC a worker calls to get its next task.
 func (c *Coordinator) TaskRequest(args *TaskRequest, reply *TaskDesignation) error {
 	c.mtx.Lock()
 	defer c.mtx.Unlock()
@@ -133,7 +123,6 @@ func (c *Coordinator) Done() bool {
 func MakeCoordinator(sockname string, files []string, nReduce int) *Coordinator {
 	c := Coordinator{}
 
-	// Your code here.
 	c.mapTasks = make([]Task, len(files))
 	c.reduceTasks = make([]Task, nReduce)
 
@@ -149,7 +138,8 @@ func MakeCoordinator(sockname string, files []string, nReduce int) *Coordinator 
 // A Running task older than this is assumed to belong to a dead worker and is handed out again.
 const taskTimeout = 10 * time.Second
 
-// 1. Per task states
+// State is where a task is in its life: Idle -> Running -> Completed.
+// A Running task that times out goes back to Idle.
 type State int
 
 const (
@@ -158,7 +148,8 @@ const (
 	Completed
 )
 
-// Maybe this should actually be two different structs? One for map another for reduce?
+// Task is the coordinator's bookkeeping for one map or reduce task.
+// FileName is the input file, used by map tasks only.
 type Task struct {
 	Start    time.Time
 	State    State
