@@ -32,3 +32,13 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# Private project notes
+PLAN.md
+
+# Lab build outputs
+main/mrsequential
+main/mrcoordinator
+main/mrworker
+mr/mr-tmp-*/
+mr-out-*
