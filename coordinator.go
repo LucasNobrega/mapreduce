@@ -86,6 +86,10 @@ func newCoordinator(splits []string, nReduce int, timeout time.Duration) (*coord
 	if nReduce < 1 {
 		return nil, fmt.Errorf("coordinator: need at least 1 reduce task, got %d", nReduce)
 	}
+	if timeout <= 0 {
+		// Every running task would count as timed out at once, so all workers would pile onto the same task.
+		return nil, fmt.Errorf("coordinator: task timeout must be positive, got %v", timeout)
+	}
 	c := &coordinator{
 		mapTasks:    make([]task, len(splits)),
 		reduceTasks: make([]task, nReduce),
