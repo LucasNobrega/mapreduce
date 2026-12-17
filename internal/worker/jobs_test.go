@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -25,14 +26,14 @@ func testWorker(coord CoordinatorClient, input mapreduce.Input, shuffle mapreduc
 	}
 }
 
-func countWords(key, value string, emit func(key, value string)) error {
+func countWords(ctx context.Context, key, value string, emit func(key, value string)) error {
 	for word := range strings.FieldsSeq(value) {
 		emit(word, "1")
 	}
 	return nil
 }
 
-func countValues(key string, values iter.Seq[string], emit func(value string)) error {
+func countValues(ctx context.Context, key string, values iter.Seq[string], emit func(value string)) error {
 	n := 0
 	for range values {
 		n++
@@ -41,12 +42,12 @@ func countValues(key string, values iter.Seq[string], emit func(value string)) e
 	return nil
 }
 
-func joinValues(key string, values iter.Seq[string], emit func(value string)) error {
+func joinValues(ctx context.Context, key string, values iter.Seq[string], emit func(value string)) error {
 	emit(strings.Join(slices.Collect(values), ","))
 	return nil
 }
 
-func firstValueOnly(key string, values iter.Seq[string], emit func(value string)) error {
+func firstValueOnly(ctx context.Context, key string, values iter.Seq[string], emit func(value string)) error {
 	for v := range values {
 		emit(v)
 		break
@@ -59,7 +60,7 @@ func firstValueOnly(key string, values iter.Seq[string], emit func(value string)
 const interleavedValues = 20
 
 // emitInterleaved emits b0 a0 b1 a1 ..., so sorting by key must keep each key's values in order.
-func emitInterleaved(key, value string, emit func(key, value string)) error {
+func emitInterleaved(ctx context.Context, key, value string, emit func(key, value string)) error {
 	for i := range interleavedValues {
 		emit("b", fmt.Sprint(i))
 		emit("a", fmt.Sprint(i))
@@ -67,11 +68,11 @@ func emitInterleaved(key, value string, emit func(key, value string)) error {
 	return nil
 }
 
-func failingMap(key, value string, emit func(key, value string)) error {
+func failingMap(ctx context.Context, key, value string, emit func(key, value string)) error {
 	return errors.New("bad record")
 }
 
-func failingReduce(key string, values iter.Seq[string], emit func(value string)) error {
+func failingReduce(ctx context.Context, key string, values iter.Seq[string], emit func(value string)) error {
 	return errors.New("reduce broke")
 }
 

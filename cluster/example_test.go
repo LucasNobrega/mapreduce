@@ -22,7 +22,7 @@ import (
 var index = mapreduce.Job{Map: wordFiles, Reduce: listFiles}
 
 // wordFiles is the Map. The file Input keys each line by "<path>:<byte offset>".
-func wordFiles(key, line string, emit func(key, value string)) error {
+func wordFiles(ctx context.Context, key, line string, emit func(key, value string)) error {
 	path := key[:strings.LastIndex(key, ":")]
 	for word := range strings.FieldsSeq(line) {
 		emit(word, filepath.Base(path))
@@ -31,7 +31,7 @@ func wordFiles(key, line string, emit func(key, value string)) error {
 }
 
 // listFiles is the Reduce: it lists the files a word appears in, each once.
-func listFiles(word string, files iter.Seq[string], emit func(value string)) error {
+func listFiles(ctx context.Context, word string, files iter.Seq[string], emit func(value string)) error {
 	emit(strings.Join(slices.Compact(slices.Sorted(files)), ","))
 	return nil
 }

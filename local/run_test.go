@@ -113,6 +113,35 @@ func runStopsWhenTheContextIsCancelled(t *testing.T) {
 	}
 }
 
+// A Map that watches ctx stops with it, so Run returns without waiting for it
+// to finish or for its task to time out.
+func TestRunReturnsAtOnceWhenAMapWatchesTheContext(t *testing.T) {
+	synctest.Test(t, runReturnsAtOnceWhenAMapWatchesTheContext)
+}
+
+func runReturnsAtOnceWhenAMapWatchesTheContext(t *testing.T) {
+	job := wordCount
+	job.Map = waitForCancel
+	cfg := local.Config{Input: memory.NewInput(lines...), Output: memory.NewOutput(), Reduces: 2, Workers: 3, TaskTimeout: time.Hour}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	start := time.Now()
+
+	err := local.Run(ctx, job, cfg)
+
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Run = %v, want context.DeadlineExceeded", err)
+	}
+	if took := time.Since(start); took != time.Minute {
+		t.Fatalf("Run returned after %v, want the minute until ctx's deadline", took)
+	}
+}
+
+func waitForCancel(ctx context.Context, key, value string, emit func(key, value string)) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
 func TestRunReturnsTheErrorOfATaskThatKeepsFailing(t *testing.T) {
 	job := wordCount
 	job.Map = failingMap
@@ -174,15 +203,15 @@ func TestRunRejectsAnInvalidConfig(t *testing.T) {
 // without returning, like a worker that crashes mid-task.
 func dieOnFirstCall(m mapreduce.MapFunc) mapreduce.MapFunc {
 	var died atomic.Bool
-	return func(key, value string, emit func(key, value string)) error {
+	return func(ctx context.Context, key, value string, emit func(key, value string)) error {
 		if died.CompareAndSwap(false, true) {
 			runtime.Goexit()
 		}
-		return m(key, value, emit)
+		return m(ctx, key, value, emit)
 	}
 }
 
-func alwaysDie(key, value string, emit func(key, value string)) error {
+func alwaysDie(ctx context.Context, key, value string, emit func(key, value string)) error {
 	runtime.Goexit()
 	return nil
 }
@@ -190,7 +219,7 @@ func alwaysDie(key, value string, emit func(key, value string)) error {
 // blockUntilReleased signals started on its first call, then waits for release.
 func blockUntilReleased(started, release chan struct{}) mapreduce.MapFunc {
 	var once atomic.Bool
-	return func(key, value string, emit func(key, value string)) error {
+	return func(ctx context.Context, key, value string, emit func(key, value string)) error {
 		if once.CompareAndSwap(false, true) {
 			close(started)
 		}

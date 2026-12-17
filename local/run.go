@@ -19,8 +19,9 @@ import (
 // or an error if every worker stopped before the job was over. After an error
 // the Output may hold the results of some reduce tasks but not others.
 //
-// A Map or Reduce that never returns makes Run wait forever: cancellation
-// takes effect between tasks.
+// Cancelling ctx reaches Map and Reduce through their context, and the
+// workers stop before the next record or key; a Map or Reduce that ignores
+// its context and never returns makes Run wait forever.
 func Run(ctx context.Context, job mapreduce.Job, cfg Config) error {
 	if err := check(job, cfg); err != nil {
 		return err

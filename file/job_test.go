@@ -41,14 +41,14 @@ func TestAWordCountRunsOnFiles(t *testing.T) {
 	}
 }
 
-func countWords(key, value string, emit func(key, value string)) error {
+func countWords(ctx context.Context, key, value string, emit func(key, value string)) error {
 	for word := range strings.FieldsSeq(value) {
 		emit(word, "1")
 	}
 	return nil
 }
 
-func countValues(key string, values iter.Seq[string], emit func(value string)) error {
+func countValues(ctx context.Context, key string, values iter.Seq[string], emit func(value string)) error {
 	n := 0
 	for range values {
 		n++

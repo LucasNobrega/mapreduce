@@ -44,10 +44,10 @@ func TestWorkerReportsAPanicInReduceAsAFailure(t *testing.T) {
 	}
 }
 
-func panickingMap(key, value string, emit func(key, value string)) error {
+func panickingMap(ctx context.Context, key, value string, emit func(key, value string)) error {
 	panic("map exploded")
 }
 
-func panickingReduce(key string, values iter.Seq[string], emit func(value string)) error {
+func panickingReduce(ctx context.Context, key string, values iter.Seq[string], emit func(value string)) error {
 	panic("reduce exploded")
 }

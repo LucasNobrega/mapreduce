@@ -60,8 +60,8 @@ the merge are under `internal/`, so they can change freely; users reach them thr
 
 ```go
 type Job struct {
-    Map       MapFunc       // func(key, value string, emit func(key, value string)) error
-    Reduce    ReduceFunc    // func(key string, values iter.Seq[string], emit func(value string)) error
+    Map       MapFunc       // func(ctx, key, value string, emit func(key, value string)) error
+    Reduce    ReduceFunc    // func(ctx, key string, values iter.Seq[string], emit func(value string)) error
     Partition PartitionFunc // optional; default: hash of the key modulo the number of reduce tasks
 }
 ```
@@ -69,6 +69,15 @@ type Job struct {
 - Keys and values are `string`. A Go string can hold arbitrary bytes, so binary records still fit.
 - Map and Reduce **stream**: Map emits as many pairs as it likes, and Reduce receives its values as an
   iterator. Neither the output of one Map call nor the values of one key have to fit in memory.
+- **They get the worker's context.** `ctx` is done when the worker is told to stop (the context given
+  to `local.Run` or `cluster.RunWorker`), so a Map that waits on a network call can return
+  `ctx.Err()`. The worker also checks it between records and keys, and a task cut short this way is
+  not reported as failed: shutting down isn't the task's fault, so it doesn't count toward
+  `MaxAttempts`, and the coordinator hands the task out again once it times out. Neither a replaced
+  attempt nor the end of the job cancels it; the coordinator has no way to reach a worker between
+  its calls.
+- **`emit` returns nothing**, as in the paper. A write that fails, or a key the partition function
+  sends out of range, is kept and fails the task once the current call returns.
 
 ### Plug-in points (`plug.go`)
 
@@ -231,8 +240,9 @@ err := local.Run(ctx, job, local.Config{
 the job is over: nil on success, the error of the task that failed too often, or the context's error.
 
 - **Nothing outlives `Run`.** It waits for every goroutine it started before returning, so the Output
-  is final and no user code is still running when it returns. Map and Reduce take no context, so
-  cancellation takes effect between tasks: a Map that never returns makes `Run` wait forever.
+  is final and no user code is still running when it returns. Cancelling the context reaches Map and
+  Reduce through theirs, and the workers stop between records; only a Map that ignores its context
+  and never returns makes `Run` wait forever.
 - **Results go to the Output.** `Run` returns only an error; the results are wherever the Output put
   them. The same holds for any Output, and memory use doesn't grow with the size of the result.
 - **Bad config is an error.** A missing Input, Output, Map or Reduce, or fewer than one reduce task,
@@ -344,7 +354,7 @@ each says which job, task, attempt and worker it is about.
 | A worker of another job calls (the coordinator was restarted on the same address) | Rejected: the job ID doesn't match, and the worker returns the error. |
 | A worker is idle when the job ends | The coordinator tells it to exit during its grace period; it returns nil. |
 | Every worker stops before the job is over (local mode) | `Run` returns an error. |
-| The caller cancels the context (local mode) | Workers stop between tasks; `Run` waits for them, then returns the context's error. |
+| The caller cancels the context | Map and Reduce see it through their context, and workers stop before the next record or key. The task is not reported; it's handed out again once it times out. In local mode `Run` waits for the workers, then returns the context's error. |
 | Coordinator crashes | The job is lost. *(Durable coordinator state is planned.)* |
 
 Tests control time with `testing/synctest`, so timeout behaviour is tested without real waiting.

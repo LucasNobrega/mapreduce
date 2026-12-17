@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/LucasNobrega/mapreduce"
@@ -9,8 +10,8 @@ import (
 
 // runMap calls Map on every record of the split, sorts each partition by key,
 // and commits the partitions to the shuffle. It returns where they were committed.
-func (w *Worker) runMap(a coordinator.Assignment) (string, error) {
-	partitions, err := w.mapSplit(a.Split, a.NReduce)
+func (w *Worker) runMap(ctx context.Context, a coordinator.Assignment) (string, error) {
+	partitions, err := w.mapSplit(ctx, a.Split, a.NReduce)
 	if err != nil {
 		return "", err
 	}
@@ -18,14 +19,18 @@ func (w *Worker) runMap(a coordinator.Assignment) (string, error) {
 	return w.writeShuffle(a, partitions)
 }
 
-// mapSplit calls Map on every record of the split and gathers what it emits, by partition.
-func (w *Worker) mapSplit(split string, nReduce int) ([][]mapreduce.KeyValue, error) {
+// mapSplit calls Map on every record of the split and gathers what it emits,
+// by partition. It stops between records once ctx is done.
+func (w *Worker) mapSplit(ctx context.Context, split string, nReduce int) ([][]mapreduce.KeyValue, error) {
 	out := newMapOutput(w.partitionFunc(), nReduce)
 	for kv, err := range w.Input.Read(split) {
 		if err != nil {
 			return nil, err
 		}
-		if err := w.Job.Map(kv.Key, kv.Value, out.emit); err != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err := w.Job.Map(ctx, kv.Key, kv.Value, out.emit); err != nil {
 			return nil, fmt.Errorf("map record %q: %w", kv.Key, err)
 		}
 		if out.err != nil {

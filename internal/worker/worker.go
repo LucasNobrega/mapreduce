@@ -80,7 +80,11 @@ func (w *Worker) Run(ctx context.Context) error {
 func (w *Worker) runAndReport(ctx context.Context, a coordinator.Assignment) error {
 	log := w.log().With("kind", a.Kind.String(), "task", a.Task, "attempt", a.Attempt)
 	log.Debug("task started")
-	location, err := w.runTask(a)
+	location, err := w.runTask(ctx, a)
+	if err != nil && ctx.Err() != nil {
+		log.Debug("task abandoned", "error", err) // shutting down is not the task's fault: it times out instead
+		return ctx.Err()
+	}
 	if err != nil {
 		log.Warn("task failed", "error", err)
 		return w.reportFailure(ctx, coordinator.Failure{Kind: a.Kind, Task: a.Task, Attempt: a.Attempt, Err: err.Error(), Worker: w.ID})
@@ -91,12 +95,12 @@ func (w *Worker) runAndReport(ctx context.Context, a coordinator.Assignment) err
 
 // runTask runs a map or reduce task. A map task returns where its output was
 // committed. A panic in user code or a plug-in fails the task, like an error.
-func (w *Worker) runTask(a coordinator.Assignment) (location string, err error) {
+func (w *Worker) runTask(ctx context.Context, a coordinator.Assignment) (location string, err error) {
 	defer recoverAsError(&err)
 	if a.Kind == coordinator.MapTask {
-		return w.runMap(a)
+		return w.runMap(ctx, a)
 	}
-	return "", w.runReduce(a)
+	return "", w.runReduce(ctx, a)
 }
 
 // log returns the worker's logger, which names the worker on every line.

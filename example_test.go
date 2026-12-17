@@ -18,7 +18,7 @@ var backlinks = mapreduce.Job{Map: linkSources, Reduce: listSources}
 
 // linkSources is the Map: a record is a page and the pages it links to, and
 // each link becomes (target, source).
-func linkSources(page, links string, emit func(key, value string)) error {
+func linkSources(ctx context.Context, page, links string, emit func(key, value string)) error {
 	for target := range strings.FieldsSeq(links) {
 		emit(target, page)
 	}
@@ -27,7 +27,7 @@ func linkSources(page, links string, emit func(key, value string)) error {
 
 // listSources is the Reduce: it lists the pages that link to target, each once,
 // in order.
-func listSources(target string, sources iter.Seq[string], emit func(value string)) error {
+func listSources(ctx context.Context, target string, sources iter.Seq[string], emit func(value string)) error {
 	pages := slices.Compact(slices.Sorted(sources))
 	emit(strings.Join(pages, ","))
 	return nil
