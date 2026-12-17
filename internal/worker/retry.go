@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"math/rand/v2"
 	"time"
 )
 
@@ -21,14 +20,15 @@ type retry struct {
 	retryFor time.Duration
 	giveUpAt time.Time // zero until the first failure
 	backoff  time.Duration
+	jitter   func(n time.Duration) time.Duration // a random duration in [0, n)
 	log      *slog.Logger
 }
 
-func newRetry(retryFor time.Duration, log *slog.Logger) *retry {
+func newRetry(retryFor time.Duration, jitter func(time.Duration) time.Duration, log *slog.Logger) *retry {
 	if retryFor == 0 {
 		retryFor = defaultRetryFor
 	}
-	return &retry{retryFor: retryFor, backoff: firstBackoff, log: log}
+	return &retry{retryFor: retryFor, backoff: firstBackoff, jitter: jitter, log: log}
 }
 
 // wait is called after a try failed with err. It waits before the next try
@@ -42,7 +42,7 @@ func (r *retry) wait(ctx context.Context, err error) error {
 		return fmt.Errorf("gave up after %v: %w", r.retryFor, err)
 	}
 
-	pause := r.backoff + rand.N(r.backoff/2+1)
+	pause := r.backoff + r.jitter(r.backoff/2+1)
 	r.backoff = min(2*r.backoff, maxBackoff)
 	r.log.Warn("coordinator unreachable, retrying", "error", err, "wait", pause)
 
