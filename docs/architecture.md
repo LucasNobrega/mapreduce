@@ -42,7 +42,8 @@ mapreduce/            the contract: KeyValue, Job, Input, Shuffle, Output
     ├── worker/       runs map and reduce tasks for a coordinator
     ├── remote/       the coordinator and its workers over the network (net/rpc over TCP)
     ├── merge/        k-way merge of sorted streams
-    └── logtest/      captures log records, for tests that check what was logged
+    ├── logtest/      captures log records, for tests that check what was logged
+    └── fault/        injects faults into a worker's calls, for chaos tests
 ```
 
 The root package holds only types and interfaces, and imports nothing from the module. Everything
@@ -361,7 +362,33 @@ and no last report. To be sure the kill lands mid-task, the victim is a small he
 prints a line and then hangs; the test kills it once it sees the line, and two real workers finish the
 job after the task times out. `make test` passes `-short`, which skips these.
 
+### Fault injection (`internal/fault`)
+
+Chaos tests need failures on demand, many rounds a second, so their workers are goroutines. A
+goroutine can't be killed the way a process can, but everything a worker does that anyone else can
+see passes through its coordinator client, its shuffle and its output. An `Injector` wraps those three
+for one worker and injects faults into the calls through them:
+
+| Fault | What it does |
+|---|---|
+| Dropped request | The call fails with `ErrUnreachable` before the coordinator sees it; the worker retries it |
+| Dropped reply | The coordinator handles the call, then the worker gets `ErrUnreachable` and sends it again |
+| Delay | The call waits a random time first, so it can arrive after its task was handed to someone else |
+| Write or read error | A write to the shuffle or output fails, or a shuffle read ends in an error partway |
+| Kill | At one of three points (just given a task, at a write, after committing instead of reporting), the worker dies |
+
+A kill makes all three wrappers go silent at once: every call after it fails without reaching the
+real coordinator or plug-in, and even `Abort` does nothing, so a half-written attempt stays behind as
+it would after a crash. To the coordinator and the other workers that is exactly a `SIGKILL`.
+
+Each fault happens with a chance from 0 to 1 (`fault.Rates`), drawn from a random stream of the
+worker's own, seeded per run. A shared generator would hand the same draws to different calls from
+run to run, depending on how goroutines are scheduled; with one stream per worker, a worker's sequence
+of faults is the same for the same seed. With zero rates the wrapped shuffle and output still pass
+their contract tests.
+
 ## Not built yet
 
 - Network shuffle (map output served by the mapper), heartbeats, backup tasks for stragglers
-- Chaos testing with fault injection
+- A chaos test that runs many rounds of random workers, reduce counts and faults, and checks that
+  the output is byte-identical to a run without faults (fault injection itself is built, above)
