@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -81,4 +82,38 @@ func TestWorkerReturnsARejectedReportAtOnce(t *testing.T) {
 	if len(coord.requestedAt) != 1 || len(coord.completions) != 1 {
 		t.Fatalf("asked %d times and reported %d times after a rejected report, want 1 and 1", len(coord.requestedAt), len(coord.completions))
 	}
+}
+
+func TestWorkersWithTheSameRandPauseTheSame(t *testing.T) {
+	synctest.Test(t, workersWithTheSameRandPauseTheSame)
+}
+
+// Seeded jitter lets a chaos test replay a run: waits and retries alike.
+func workersWithTheSameRandPauseTheSame(t *testing.T) {
+	first, second := pausesWithRand(t, 7), pausesWithRand(t, 7)
+
+	if !slices.Equal(first, second) {
+		t.Fatalf("same Rand, different pauses:\n %v\n %v", first, second)
+	}
+	if slices.Equal(first, pausesWithRand(t, 8)) {
+		t.Fatal("another seed gave the same pauses")
+	}
+}
+
+// pausesWithRand runs a worker that retries five unreachable requests, then
+// waits five times, and returns the gaps between its requests.
+func pausesWithRand(t *testing.T, seed uint64) []time.Duration {
+	coord := scripted(slices.Repeat([]coordinator.Assignment{{Kind: coordinator.WaitTask}}, 5)...)
+	coord.unreachableRequests = 5
+	w := testWorker(coord, memory.NewInput(), memory.NewShuffle(), memory.NewOutput())
+	w.WaitInterval = time.Second
+	w.Rand = rand.New(rand.NewPCG(seed, 0))
+
+	mustDo(t, w.Run(context.Background()))
+
+	var gaps []time.Duration
+	for i := 1; i < len(coord.requestedAt); i++ {
+		gaps = append(gaps, coord.requestedAt[i].Sub(coord.requestedAt[i-1]))
+	}
+	return gaps
 }
