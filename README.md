@@ -19,7 +19,7 @@ Clusters](https://research.google/pubs/mapreduce-simplified-data-processing-on-l
   never corrupts the result.
 - **Streaming API.** `Map` emits pairs through a callback and `Reduce` reads a key's values as an
   iterator, so neither has to build a slice, and the reduce side never holds more than one record
-  per map task.
+  per map task. Both get the worker's `context.Context`, so a long call can stop when the worker does.
 - **Standard library only.** `net/rpc` over TCP between processes, `log/slog` for logs.
 
 > **Status: v0.1.** The API may change before v1. Map output must go on storage every worker can
@@ -56,7 +56,7 @@ import (
 
 // linkSources is the Map: a record is a page and the pages it links to,
 // and each link becomes (target, source).
-func linkSources(page, links string, emit func(key, value string)) error {
+func linkSources(ctx context.Context, page, links string, emit func(key, value string)) error {
 	for target := range strings.FieldsSeq(links) {
 		emit(target, page)
 	}
@@ -64,7 +64,7 @@ func linkSources(page, links string, emit func(key, value string)) error {
 }
 
 // listSources is the Reduce: it lists the pages that link to target, each once.
-func listSources(target string, sources iter.Seq[string], emit func(value string)) error {
+func listSources(ctx context.Context, target string, sources iter.Seq[string], emit func(value string)) error {
 	pages := slices.Compact(slices.Sorted(sources))
 	emit(strings.Join(pages, ","))
 	return nil
