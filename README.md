@@ -32,7 +32,7 @@ Clusters](https://research.google/pubs/mapreduce-simplified-data-processing-on-l
 go get github.com/LucasNobrega/mapreduce
 ```
 
-Requires Go 1.26 or later.
+Requires Go 1.25 or later. CI builds and tests with 1.25, the oldest supported version.
 
 ## Quick start
 

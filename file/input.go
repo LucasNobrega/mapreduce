@@ -25,6 +25,8 @@ func NewInput(paths ...string) *Input {
 	return in
 }
 
+// Splits lists the files in the order given to NewInput: one file is one
+// split, and so one map task, however big it is.
 func (in *Input) Splits() ([]string, error) {
 	return slices.Clone(in.paths), nil
 }
