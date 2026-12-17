@@ -31,21 +31,26 @@ never has to know where workers live, and a dead worker simply stops asking.
 ```
 mapreduce/            the contract: KeyValue, Job, Input, Shuffle, Output
 ├── memory/           in-memory Input, Shuffle and Output
+├── file/             text-file Input, shared-filesystem Shuffle, key<TAB>value file Output
 ├── plugtest/         contract tests that any Input/Shuffle/Output implementation can run
 ├── local/            runs a whole job in one process
+├── cluster/          runs a coordinator and workers as separate processes, over TCP
+├── examples/
+│   └── wordcount/    command-line word count on files, with both subcommands
 └── internal/
     ├── coordinator/  hands out tasks, tracks attempts, decides when the job is over
     ├── worker/       runs map and reduce tasks for a coordinator
     ├── remote/       the coordinator and its workers over the network (net/rpc over TCP)
-    └── merge/        k-way merge of sorted streams
+    ├── merge/        k-way merge of sorted streams
+    └── logtest/      captures log records, for tests that check what was logged
 ```
 
 The root package holds only types and interfaces, and imports nothing from the module. Everything
 else imports it, so there are no import cycles, and an implementation of a plug-in point (an S3
 shuffle, say) only needs the root package. This is how Apache Beam's Go SDK is laid out: the `beam`
 package defines pipelines, and runners live in packages of their own. The coordinator, the worker and
-the merge are under `internal/`, so they can change freely; users reach them through entry points such as
-`local.Run`.
+the merge are under `internal/`, so they can change freely; users reach them through the entry points
+`local.Run`, `cluster.RunCoordinator` and `cluster.RunWorker`.
 
 ## Components
 
@@ -67,9 +72,9 @@ type Job struct {
 
 | Interface | Role | Implementations |
 |---|---|---|
-| `Input` | Lists splits (one per map task) and reads the records of a split | `memory.Input`; files *(planned)* |
-| `Shuffle` | Stores map output by partition and serves it to reducers | `memory.Shuffle`; shared filesystem, local disk + HTTP, RAM + HTTP *(planned)* |
-| `Output` | Stores the results of each reduce task | `memory.Output`; files *(planned)* |
+| `Input` | Lists splits (one per map task) and reads the records of a split | `memory.Input`; `file.Input` (text lines) |
+| `Shuffle` | Stores map output by partition and serves it to reducers | `memory.Shuffle`; `file.Shuffle` (shared filesystem); local disk + HTTP, RAM + HTTP *(planned)* |
+| `Output` | Stores the results of each reduce task | `memory.Output`; `file.Output` (`key<TAB>value` lines) |
 
 Rules every implementation follows. `plugtest.TestShuffle` and `plugtest.TestOutput` check them, and
 an implementation calls them from its own tests, the way `testing/fstest.TestFS` checks any `fs.FS`:
@@ -83,6 +88,35 @@ an implementation calls them from its own tests, the way `testing/fstest.TestFS`
   `Shuffle.Read(location, partition)`. The coordinator stores M locations, not M×R.
 - **`Durable()`** says whether committed map output survives the death of the worker that wrote it.
   The in-memory shuffle is durable, because the data belongs to the process.
+
+### Files (`file`)
+
+Built for a directory every worker can reach: local disk when everything runs on one machine, NFS or
+EFS across machines.
+
+- **Input.** One split per file, named by its path. A record is one line: the key is
+  `"<path>:<byte offset>"` and the value is the line without `\n` or `\r\n`, the same records as
+  Hadoop's `TextInputFormat`. Lines can be any length. `Read` only opens the files the Input was given,
+  because a split can arrive over the network. Paths must mean the same file on every worker, and the
+  files must not change during the job, or a re-run task could read different records.
+- **Shuffle.** Each map attempt writes into a temporary directory, one file per partition, and
+  `Commit` renames it to `map-<task>-<attempt>` in one step, so reducers see every partition or none.
+  That name is the location: a name, not a full path, so machines can mount the share at different
+  places, and `Read` checks its shape so it can't lead outside the directory. Records are stored as
+  length-prefixed bytes (like Hadoop's IFile), so any key or value comes back exactly, and a file cut
+  short is a read error rather than a shorter partition. Committed files are readable by every user,
+  since workers may run as different users. `Durable()` is true: the files outlive the worker that
+  wrote them.
+- **Output.** Reduce task *r* writes `part-<r, 5 digits>` with one `key<TAB>value` line per record,
+  like Hadoop's `TextOutputFormat`, so results work with `sort`, `grep` and `awk`. A record that
+  wouldn't read back the same (a tab or newline in the key, a newline in the value) fails the task
+  instead. `Commit` renames a temporary file over the final name, so a second attempt leaves one copy.
+- **Cleanup.** `Abort` removes its own temporary files. The output of attempts that lost, and the
+  temporary files of workers that crashed mid-task, stay until the job is over. Then whoever created
+  the directories removes the shuffle directory, and calls `Output.RemoveTemp` for the output's
+  leftover `.tmp-…` files; the word count example does both.
+- **No fsync.** On NFS, closing a file sends it to the server. On one machine's local disk, a crash of
+  the machine also ends the coordinator, so the job is lost anyway.
 
 ### Coordinator (`internal/coordinator`)
 
@@ -122,9 +156,10 @@ stateDiagram-v2
   task that failed too often. Once the job has ended, workers are told to exit and every late report
   is ignored.
 
-Defaults: a task timeout of 10s and 4 attempts, both adjustable through the coordinator's options.
+- **Job ID.** Each coordinator has a random job ID (`JobID()`), which the network transport uses to
+  turn away calls meant for another job.
 
-A public entry point that runs a coordinator is *(planned)*.
+Defaults: a task timeout of 10s and 4 attempts, both adjustable through the coordinator's options.
 
 ### Worker (`internal/worker`, `internal/merge`)
 
@@ -172,7 +207,9 @@ flowchart LR
 - **Stopping.** The loop returns nil when told to exit, the context's error when it is cancelled, and
   the client's error when the coordinator rejects a call or stays unreachable.
 
-A map task keeps its whole output in memory while it sorts it. Spilling sorted runs to disk, for
+A reduce task keeps one stream, and with the file shuffle one open file, per map task while it
+merges, so the number of map tasks is bounded by the open-file limit. A merge in several passes is
+*(planned)*. A map task keeps its whole output in memory while it sorts it. Spilling sorted runs to disk, for
 splits larger than memory, is *(planned)*.
 
 ### Local mode (`local`)
@@ -213,26 +250,95 @@ the job is over: nil on success, the error of the task that failed too often, or
 - **Network error or rejection.** A call that fails on the network comes back wrapping
   `worker.ErrUnreachable`, which the worker retries. An error returned by the coordinator comes back
   as it is, and isn't retried.
+- **Who is asking.** A request for a task carries the worker's ID, and reports carry it too, for the
+  coordinator's log.
+- **One job per coordinator.** Every call carries the coordinator's job ID. A new worker's first
+  request has none, and its reply tells it the ID; every later call must carry it, or the coordinator
+  rejects it. A coordinator restarted on the same address is a new job, so workers left over from the
+  old one are turned away instead of being handed tasks for a job whose Map and Reduce they don't run.
 - **Fresh replies.** gob leaves zero fields out of a message, so decoding into a reused struct would
   keep values from the previous reply (task 7, then task 0, would still say 7). Every call decodes into
   a new value.
 - **Stopping.** When its context ends, `Serve` closes the listener and every open connection, waits
   for their goroutines, and returns; the port is free again.
 
+### Separate processes (`cluster`)
+
+`cluster.RunCoordinator(ctx, CoordinatorConfig)` serves a job on a listener the caller opened, and
+`cluster.RunWorker(ctx, job, WorkerConfig)` runs a worker against it from any process that can reach
+the coordinator and the job's data (the `file` plug-ins on a shared filesystem, say).
+
+```mermaid
+sequenceDiagram
+    participant W as RunWorker
+    participant C as RunCoordinator
+    W->>C: RequestTask (no job ID)
+    C-->>W: map task 0, job ID J
+    W->>C: ReportCompletion (J)
+    Note over C: ...every reduce task completes: the job is over
+    W->>C: RequestTask (J)
+    C-->>W: exit
+    Note over C: keeps answering "exit" for Linger (3s), then returns
+```
+
+- **Lingering.** When the job ends, the coordinator keeps answering for a grace period (`Linger`,
+  default 3s) and tells every worker that asks to exit. Idle workers ask every ~150ms, so they all
+  hear it and return nil, instead of finding the port closed and giving up with an error.
+- **The caller listens.** The coordinator takes a `net.Listener`, so the caller knows the address
+  (port 0 included) before the job starts; the example prints `listening on <addr>`.
+- **What it returns.** `RunCoordinator` returns nil after success, the error of the task that failed
+  too often, or the context's error if it ended before the job did. `RunWorker` returns nil once told
+  to exit.
+- **Configs are checked up front.** A missing listener, input, plug-in or coordinator address is an
+  error at once, not a worker retrying an empty address.
+
+`examples/wordcount` runs both sides from the command line: words are runs of letters, lowercased,
+and every process gets the same files and directories. Its coordinator takes `-listen`, `-reduces`
+and `-task-timeout`; both subcommands log to stderr, and `-v` adds a line for every task.
+
+### Logging
+
+`local.Config`, `cluster.CoordinatorConfig` and `cluster.WorkerConfig` each take an optional
+`*slog.Logger`; without one, nothing is logged. A distributed job is debugged from these lines, so
+each says which job, task, attempt and worker it is about.
+
+| Level | Coordinator | Worker |
+|---|---|---|
+| Info | job started, map phase done, job finished | job over, exiting |
+| Warn | attempt failed, attempt timed out | task failed, coordinator unreachable (retrying) |
+| Error | job failed | |
+| Debug | task assigned, task completed | task started, task done |
+
+- **Workers have names.** A worker sends its ID with every call: `WorkerConfig.ID`, by default
+  `<hostname>-<pid>`, which says which machine and process to look at (`local-0`, `local-1`, … in
+  local mode). The coordinator remembers which worker runs each attempt, so a timeout names the
+  worker that went quiet, not the one taking over.
+- **Attributes.** Task lines carry `kind`, `task`, `attempt` and `worker`; every coordinator line
+  carries `job`, and every worker line its `worker`.
+- **Never under the lock.** The coordinator notes its records while it holds its lock and writes them
+  after releasing it, so a slow or blocked log destination can't hold up task assignment. Lines from
+  concurrent calls can come out slightly out of order.
+- **Quiet by default.** Per-task lines are at Debug, so at Info a job of ten thousand tasks logs a
+  handful of lines plus its problems.
+
 ## Failure handling today
 
 | Failure | What happens |
 |---|---|
-| Worker crashes mid-task | Its attempt times out and the task is handed out again. |
+| Worker crashes mid-task | Its attempt times out and the task is handed out again. Tested with a worker process killed by `SIGKILL` inside Map. |
 | Worker is slow, not dead | Its task is handed out again after the timeout. Whichever attempt completes first wins; the other's output is ignored. |
 | Map, Reduce, input, shuffle or output returns an error, or panics | The attempt is aborted and reported as failed, and the task is handed out again at once. |
 | A task fails `MaxAttempts` times | The job fails: `Done()` closes and `Err()` returns the last error. Workers are told to exit. |
 | Duplicate or late completion report | Ignored. |
 | Duplicate failure report, or one from an attempt that was replaced | Ignored: only the running attempt's failure counts. |
+| A worker dies while writing to the file shuffle or output | Its temporary files are never published or read. In the shuffle directory they go when it is removed; in the output directory they stay, named `.tmp-…`. |
+| A shuffle file is cut short or corrupted | Reading it is an error, so the reduce attempt fails and is retried; it is never read as a shorter partition. |
 | Any report after the job has ended | Ignored. |
 | A call to the coordinator fails on the network | The worker tries again with growing waits; after 10s on the same call it returns the error. |
 | The coordinator stops answering on an open connection | The call times out after 5s and counts as a network failure. |
 | The coordinator rejects a call | The worker returns the error at once. |
+| A worker of another job calls (the coordinator was restarted on the same address) | Rejected: the job ID doesn't match, and the worker returns the error. |
+| A worker is idle when the job ends | The coordinator tells it to exit during its grace period; it returns nil. |
 | Every worker stops before the job is over (local mode) | `Run` returns an error. |
 | The caller cancels the context (local mode) | Workers stop between tasks; `Run` waits for them, then returns the context's error. |
 | Coordinator crashes | The job is lost. *(Durable coordinator state is planned.)* |
@@ -248,9 +354,14 @@ there too, so a broken guarantee shows up as a red build. The worker is tested a
 fake coordinator, so each test drives one path of the loop, and end to end against the real one, both
 in the same process and over RPC on a local port.
 
+Integration tests (`make integration`, a CI step of its own) build the word count example and run it
+as real processes: a coordinator and three workers on generated files, and again with a worker killed
+by `SIGKILL` while it is inside Map. A goroutine can't die that way, with no deferred call, no abort
+and no last report. To be sure the kill lands mid-task, the victim is a small helper worker whose Map
+prints a line and then hangs; the test kills it once it sees the line, and two real workers finish the
+job after the task times out. `make test` passes `-short`, which skips these.
+
 ## Not built yet
 
-- File input/output, shared-filesystem shuffle, and entry points that run a coordinator or a worker
-  as its own process
 - Network shuffle (map output served by the mapper), heartbeats, backup tasks for stragglers
 - Chaos testing with fault injection

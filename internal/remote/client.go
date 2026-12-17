@@ -28,21 +28,27 @@ type Client struct {
 	// would leave the call waiting forever.
 	CallTimeout time.Duration
 
-	mu   sync.Mutex
-	conn *rpc.Client // nil until dialled, and again after it broke
+	mu    sync.Mutex
+	conn  *rpc.Client // nil until dialled, and again after it broke
+	jobID string      // learnt from the first reply; sent with every call after it
 }
 
-func (c *Client) RequestTask(ctx context.Context) (coordinator.Assignment, error) {
-	return call[coordinator.Assignment](ctx, c, "RequestTask", struct{}{})
+func (c *Client) RequestTask(ctx context.Context, worker string) (coordinator.Assignment, error) {
+	reply, err := call[Envelope[coordinator.Assignment]](ctx, c, "RequestTask", envelope(c, worker))
+	if err != nil {
+		return coordinator.Assignment{}, err
+	}
+	c.learnJob(reply.JobID)
+	return reply.Body, nil
 }
 
 func (c *Client) ReportCompletion(ctx context.Context, done coordinator.Completion) error {
-	_, err := call[struct{}](ctx, c, "ReportCompletion", done)
+	_, err := call[struct{}](ctx, c, "ReportCompletion", envelope(c, done))
 	return err
 }
 
 func (c *Client) ReportFailure(ctx context.Context, f coordinator.Failure) error {
-	_, err := call[struct{}](ctx, c, "ReportFailure", f)
+	_, err := call[struct{}](ctx, c, "ReportFailure", envelope(c, f))
 	return err
 }
 
@@ -139,4 +145,21 @@ func (c *Client) callTimeout() time.Duration {
 		return defaultCallTimeout
 	}
 	return c.CallTimeout
+}
+
+// envelope wraps a call's arguments with the job this client works for.
+func envelope[T any](c *Client, body T) Envelope[T] {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return Envelope[T]{JobID: c.jobID, Body: body}
+}
+
+// learnJob remembers the job of the coordinator's first reply. Later replies
+// can't name another job: the coordinator refuses calls for another job.
+func (c *Client) learnJob(jobID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.jobID == "" {
+		c.jobID = jobID
+	}
 }

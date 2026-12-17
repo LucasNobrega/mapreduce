@@ -22,6 +22,7 @@ type scriptedCoordinator struct {
 	unreachableReports  int // how many of the next reports fail with ErrUnreachable
 
 	requestedAt []time.Time
+	requestedBy []string // the worker ID sent with each request
 	completions []coordinator.Completion
 	failures    []coordinator.Failure
 }
@@ -36,11 +37,12 @@ func scripted(script ...coordinator.Assignment) *scriptedCoordinator {
 // the test instead of growing requestedAt until the machine runs out of memory.
 const maxRequests = 1000
 
-func (s *scriptedCoordinator) RequestTask(ctx context.Context) (coordinator.Assignment, error) {
+func (s *scriptedCoordinator) RequestTask(ctx context.Context, worker string) (coordinator.Assignment, error) {
 	if len(s.requestedAt) >= maxRequests {
 		return coordinator.Assignment{}, errors.New("scripted coordinator: too many requests, is the worker waiting?")
 	}
 	s.requestedAt = append(s.requestedAt, time.Now())
+	s.requestedBy = append(s.requestedBy, worker)
 	if s.unreachableRequests > 0 {
 		s.unreachableRequests--
 		return coordinator.Assignment{}, errConnectionRefused

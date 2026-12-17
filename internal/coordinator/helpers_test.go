@@ -8,6 +8,9 @@ import (
 
 const testTimeout = 10 * time.Second
 
+// testWorker is the worker ID the tests ask for tasks with.
+const testWorker = "worker-1"
+
 func newTestCoordinator(t *testing.T, splits []string, nReduce int) *Coordinator {
 	t.Helper()
 	c, err := New(splits, nReduce, Options{TaskTimeout: testTimeout})

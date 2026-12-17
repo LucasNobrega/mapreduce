@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/LucasNobrega/mapreduce/internal/coordinator"
+	"github.com/LucasNobrega/mapreduce/internal/logtest"
 	"github.com/LucasNobrega/mapreduce/internal/remote"
 	"github.com/LucasNobrega/mapreduce/internal/worker"
 )
@@ -18,7 +19,7 @@ func TestClientGetsATaskFromTheServer(t *testing.T) {
 	c := newCoordinator(t, 1, 2)
 	client := newClient(t, startServer(t, c).addr)
 
-	a, err := client.RequestTask(context.Background())
+	a, err := client.RequestTask(context.Background(), "w")
 
 	mustDo(t, err)
 	if a.Kind != coordinator.MapTask || a.Task != 0 || a.Split != "s0" || a.NReduce != 2 {
@@ -77,7 +78,7 @@ func TestARejectedReportIsNotUnreachable(t *testing.T) {
 func TestClientWithNoServerIsUnreachable(t *testing.T) {
 	client := newClient(t, unusedAddress(t))
 
-	if _, err := client.RequestTask(context.Background()); !errors.Is(err, worker.ErrUnreachable) {
+	if _, err := client.RequestTask(context.Background(), "w"); !errors.Is(err, worker.ErrUnreachable) {
 		t.Fatalf("request = %v, want ErrUnreachable", err)
 	}
 }
@@ -94,26 +95,23 @@ func TestServeStopsWhenItsContextEndsAndFreesThePort(t *testing.T) {
 		t.Fatalf("port still taken after Serve returned: %v", err)
 	}
 	mustDo(t, l.Close())
-	if _, err := client.RequestTask(context.Background()); !errors.Is(err, worker.ErrUnreachable) {
+	if _, err := client.RequestTask(context.Background(), "w"); !errors.Is(err, worker.ErrUnreachable) {
 		t.Fatalf("request after the server stopped = %v, want ErrUnreachable", err)
 	}
 }
 
+// The same job served again (after its listener failed, say): its workers carry on.
 func TestClientReconnectsWhenTheServerComesBack(t *testing.T) {
-	s := startServer(t, newCoordinator(t, 1, 1))
+	c := newCoordinator(t, 2, 1)
+	s := startServer(t, c)
 	client := newClient(t, s.addr)
-	mustRequest(t, client)
+	mustRequest(t, client) // map task 0
 	s.stop(t)
 
-	startServerAt(t, s.addr, newCoordinator(t, 1, 1))
+	startServerAt(t, s.addr, c)
 
-	// The first call may still find the old, broken connection. It fails as
-	// unreachable, which the worker retries, and the client dials again.
-	if _, err := client.RequestTask(context.Background()); err != nil && !errors.Is(err, worker.ErrUnreachable) {
-		t.Fatalf("first request after the restart = %v, want success or ErrUnreachable", err)
-	}
-	if a := mustRequest(t, client); a.Kind != coordinator.MapTask {
-		t.Fatalf("got %+v from the new server, want a map task", a)
+	if err := requestPastStaleConnection(client); err != nil {
+		t.Fatalf("request after the restart = %v, want map task 1", err)
 	}
 }
 
@@ -122,7 +120,7 @@ func TestCallTimesOutWhenTheServerNeverAnswers(t *testing.T) {
 	client.CallTimeout = 100 * time.Millisecond
 	start := time.Now()
 
-	_, err := client.RequestTask(context.Background())
+	_, err := client.RequestTask(context.Background(), "w")
 
 	if !errors.Is(err, worker.ErrUnreachable) {
 		t.Fatalf("request = %v, want ErrUnreachable", err)
@@ -138,7 +136,7 @@ func TestClientDialsAgainAfterACallTimesOut(t *testing.T) {
 	hung := silentServer(t)
 	client := newClient(t, hung.addr)
 	client.CallTimeout = 100 * time.Millisecond
-	if _, err := client.RequestTask(context.Background()); !errors.Is(err, worker.ErrUnreachable) {
+	if _, err := client.RequestTask(context.Background(), "w"); !errors.Is(err, worker.ErrUnreachable) {
 		t.Fatalf("request to a hung server = %v, want ErrUnreachable", err)
 	}
 	hung.stopListening()
@@ -156,7 +154,7 @@ func TestCallReturnsTheContextErrorWhenItEnds(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 
-	_, err := client.RequestTask(ctx)
+	_, err := client.RequestTask(ctx, "w")
 
 	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, worker.ErrUnreachable) {
 		t.Fatalf("request = %v, want context.DeadlineExceeded and not ErrUnreachable", err)
@@ -174,7 +172,7 @@ func TestClientIsSafeForConcurrentUse(t *testing.T) {
 	for i := range n {
 		wg.Go(func() {
 			var a coordinator.Assignment
-			a, errs[i] = client.RequestTask(context.Background())
+			a, errs[i] = client.RequestTask(context.Background(), "w")
 			tasks[i] = a.Task
 		})
 	}
@@ -209,7 +207,7 @@ func newClient(t *testing.T, addr string) *remote.Client {
 
 func mustRequest(t *testing.T, client *remote.Client) coordinator.Assignment {
 	t.Helper()
-	a, err := client.RequestTask(context.Background())
+	a, err := client.RequestTask(context.Background(), "w")
 	mustDo(t, err)
 	return a
 }
@@ -219,4 +217,61 @@ func mustDo(t *testing.T, err error) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A coordinator restarted on the same address runs a new job: workers of the
+// old job must be turned away, not handed its tasks.
+func TestAClientOfAnotherJobIsRejected(t *testing.T) {
+	s := startServer(t, newCoordinator(t, 2, 1))
+	client := newClient(t, s.addr)
+	mustRequest(t, client) // the client learns the job
+	s.stop(t)
+	startServerAt(t, s.addr, newCoordinator(t, 2, 1))
+
+	err := requestPastStaleConnection(client)
+
+	if err == nil || errors.Is(err, worker.ErrUnreachable) {
+		t.Fatalf("request from the old job's worker = %v, want a rejection", err)
+	}
+}
+
+func TestReportsWithoutAJobAreRejected(t *testing.T) {
+	c := newCoordinator(t, 1, 1)
+	s := startServer(t, c)
+	first := newClient(t, s.addr)
+	a := mustRequest(t, first)
+	fresh := newClient(t, s.addr) // never asked for a task, so it knows no job
+
+	completed := fresh.ReportCompletion(context.Background(), coordinator.Completion{Kind: a.Kind, Task: a.Task, Attempt: a.Attempt, Location: "loc"})
+	failed := fresh.ReportFailure(context.Background(), coordinator.Failure{Kind: a.Kind, Task: a.Task, Attempt: a.Attempt, Err: "boom"})
+
+	for _, err := range []error{completed, failed} {
+		if err == nil || errors.Is(err, worker.ErrUnreachable) {
+			t.Fatalf("report from a client of no job = %v, want a rejection", err)
+		}
+	}
+}
+
+// requestPastStaleConnection asks for a task, once more if the first call only
+// found the connection to the old server broken.
+func requestPastStaleConnection(client *remote.Client) error {
+	_, err := client.RequestTask(context.Background(), "w")
+	if errors.Is(err, worker.ErrUnreachable) {
+		_, err = client.RequestTask(context.Background(), "w")
+	}
+	return err
+}
+
+func TestTheWorkerIDCrossesTheWire(t *testing.T) {
+	logger, logs := logtest.New()
+	c, err := coordinator.New([]string{"s0"}, 1, coordinator.Options{TaskTimeout: time.Minute, Logger: logger})
+	mustDo(t, err)
+	client := newClient(t, startServer(t, c).addr)
+
+	a, err := client.RequestTask(context.Background(), "host-7")
+	mustDo(t, err)
+	mustDo(t, client.ReportCompletion(context.Background(), coordinator.Completion{Kind: a.Kind, Task: a.Task, Attempt: a.Attempt, Location: "loc", Worker: "host-7"}))
+
+	logtest.AssertAttrs(t, logs.Only(t, "task assigned"), map[string]any{"worker": "host-7"})
+	logtest.AssertAttrs(t, logs.Only(t, "task completed"), map[string]any{"worker": "host-7"})
 }
