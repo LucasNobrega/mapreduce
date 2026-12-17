@@ -1,6 +1,7 @@
 package file_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,7 +10,26 @@ import (
 
 	"github.com/LucasNobrega/mapreduce"
 	"github.com/LucasNobrega/mapreduce/file"
+	"github.com/LucasNobrega/mapreduce/plugtest"
 )
+
+func TestInput(t *testing.T) {
+	plugtest.TestInput(t, newInputForTest)
+}
+
+// newInputForTest writes each split as a file of one value per line.
+func newInputForTest(t *testing.T, splits [][]string) mapreduce.Input {
+	dir := t.TempDir()
+	paths := make([]string, len(splits))
+	for s, values := range splits {
+		var content strings.Builder
+		for _, v := range values {
+			content.WriteString(v + "\n")
+		}
+		paths[s] = writeFile(t, dir, fmt.Sprintf("split-%d.txt", s), content.String())
+	}
+	return file.NewInput(paths...)
+}
 
 func TestInputHasOneSplitPerFile(t *testing.T) {
 	dir := t.TempDir()
@@ -35,15 +55,6 @@ func TestInputReadsLinesKeyedByByteOffset(t *testing.T) {
 		{Key: path + ":7", Value: ""},
 		{Key: path + ":8", Value: "last"},
 	})
-}
-
-func TestInputReadsAnEmptyFileAsNoRecords(t *testing.T) {
-	path := writeFile(t, t.TempDir(), "empty.txt", "")
-
-	got, err := collect(file.NewInput(path).Read(path))
-
-	mustDo(t, err)
-	assertRecords(t, got, nil)
 }
 
 func TestInputReadsLongLines(t *testing.T) {
