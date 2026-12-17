@@ -32,13 +32,13 @@ func main() {
 	exitOn(cluster.RunWorker(context.Background(), mapreduce.Job{Map: hang, Reduce: neverCalled}, cfg))
 }
 
-func hang(key, value string, emit func(key, value string)) error {
+func hang(ctx context.Context, key, value string, emit func(key, value string)) error {
 	fmt.Println("in map")
 	time.Sleep(time.Hour)
 	return nil
 }
 
-func neverCalled(key string, values iter.Seq[string], emit func(value string)) error {
+func neverCalled(ctx context.Context, key string, values iter.Seq[string], emit func(value string)) error {
 	panic("hangworker: Reduce called")
 }
 
