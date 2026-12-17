@@ -225,6 +225,13 @@ func TestMyShuffle(t *testing.T) {
 `Reduce` must be deterministic: when two attempts of a reduce task both finish, the output keeps
 only one of them.
 
+A chaos test checks all of this together. Each round draws a job shape, the memory or file
+plug-ins and a mix of the faults above from a seed, adds workers killed at the worst moments
+(just given a task, halfway through a write, after committing but before reporting), and
+requires the output to be byte for byte that of a run with one worker and no faults. Rounds run
+on a fake clock, so every push runs 50 and a nightly job a thousand, and a failing round prints
+the command that replays it.
+
 ## Logging
 
 Pass a `*slog.Logger` in the config to see what happens to tasks; without one, nothing is logged. At
@@ -252,15 +259,14 @@ time=… level=WARN msg="attempt timed out" job=… kind=map task=3 attempt=1 wo
   output dies with the worker, so a dead worker's finished map tasks must run again.
 - Heartbeats, so the coordinator notices a dead worker without waiting for a task to time out.
 - Backup tasks: near the end of a job, run the last tasks twice and keep whichever finishes first.
-- A chaos test that kills workers and drops calls at random, and checks that the output is byte for
-  byte that of a clean run.
 - A combiner, to shrink map output before the shuffle, and map output that spills to disk.
 
 ## Development
 
 ```sh
 make test         # unit tests with the race detector
-make integration  # builds examples/wordcount and runs it as real processes, killing a worker
+make integration  # builds examples/wordcount and runs it as real processes, killing workers
+make chaos        # a thousand chaos rounds (make test runs 50)
 make check        # everything CI runs: gofmt, go vet, golangci-lint and both test suites
 ```
 

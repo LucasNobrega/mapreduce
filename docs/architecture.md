@@ -43,7 +43,8 @@ mapreduce/            the contract: KeyValue, Job, Input, Shuffle, Output
     ├── remote/       the coordinator and its workers over the network (net/rpc over TCP)
     ├── merge/        k-way merge of sorted streams
     ├── logtest/      captures log records, for tests that check what was logged
-    └── fault/        injects faults into a worker's calls, for chaos tests
+    ├── fault/        injects faults into a worker's calls, for chaos tests
+    └── chaos/        the chaos test (test files only)
 ```
 
 The root package holds only types and interfaces, and imports nothing from the module. Everything
@@ -195,7 +196,9 @@ flowchart LR
   `Commit`. Any error before that aborts the writer, and the attempt is reported as failed with the
   error's text.
 - **Waiting.** When there is nothing free, the worker waits 100ms plus up to 50% random jitter, so idle
-  workers don't all ask again at the same moment.
+  workers don't all ask again at the same moment. The jitter of waits and retries comes from the
+  global random source unless the worker is given a seeded `Rand`, which the chaos test does so a seed
+  replays a run.
 - **Panics are failures.** A panic in Map, Reduce, Partition or a plug-in is recovered and reported as
   a failed attempt, with the panic value and the stack. One bad record can't take the process down,
   and a task that panics every time fails the job after `MaxAttempts`, like any other error.
@@ -387,8 +390,32 @@ run to run, depending on how goroutines are scheduled; with one stream per worke
 of faults is the same for the same seed. With zero rates the wrapped shuffle and output still pass
 their contract tests.
 
+### Chaos test (`internal/chaos`)
+
+Each round draws a job from its seed: 1–8 input splits (some empty), 1–5 reduce tasks, 1–6 workers,
+the memory or the file plug-ins, and a fault mix in which each kind of fault is either off or on at a
+random rate. Delays go up to three times the task timeout, so reports arrive after their task was
+handed to someone else. The round runs the job twice, once with one worker and no faults and once
+with the faults, and the two outputs must be equal byte for byte, reduce task by reduce task.
+
+- **The job keeps value order.** It lists, for every word, the records the word appears in, in the
+  order Reduce gets them. A non-deterministic sort or merge changes the bytes, not only a count.
+- **Dead workers are replaced.** A supervisor runs each worker slot, and starts a new worker whenever
+  one is killed or gives up on a coordinator it can't reach, so a round can't run out of workers.
+- **More than the output.** Every reduce task must have committed; with the file plug-ins, once the
+  shuffle directory and the output's temporary files are removed, only the part files may be left.
+  A round still running after an hour of fake time fails as a livelock.
+- **Fake time.** Rounds run in a `testing/synctest` bubble, so timeouts cost nothing (a thousand rounds
+  take about ten seconds) and a deadlock panics at once with every goroutine's stack.
+- **Replays.** A failing round prints its seed and the command that replays it. That only works if a
+  seed fixes everything that happens: every worker draws its faults and its jitter from streams of
+  its own, and the slots start a millisecond apart, so that inside the bubble goroutines run one at a
+  time in an order the seed decides. A test runs rounds twice and checks they went the same way.
+
+Every push runs 50 rounds as part of `make test`; a nightly workflow runs a thousand (`make chaos`).
+The integration tests add rounds with real processes: workers `SIGKILL`ed at random moments and
+replaced, which real timing makes impossible to replay.
+
 ## Not built yet
 
 - Network shuffle (map output served by the mapper), heartbeats, backup tasks for stragglers
-- A chaos test that runs many rounds of random workers, reduce counts and faults, and checks that
-  the output is byte-identical to a run without faults (fault injection itself is built, above)
