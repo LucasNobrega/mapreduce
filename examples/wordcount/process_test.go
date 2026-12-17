@@ -50,6 +50,19 @@ func TestProcessesSurviveAWorkerKilledMidTask(t *testing.T) {
 	files.assertResults(t)
 }
 
+// A few rounds of workers SIGKILLed at random moments and replaced. Kill times
+// are real, so the seed in the log doesn't replay a round; internal/chaos has
+// the replayable rounds, on fake time.
+func TestProcessesSurviveRandomKills(t *testing.T) {
+	skipIfShort(t)
+	seed := uint64(time.Now().UnixNano())
+	t.Logf("seed %d", seed)
+	r := killRound{wordcount: build(t, "."), random: rand.New(rand.NewPCG(seed, 0))}
+	for i := range 3 {
+		t.Run(fmt.Sprintf("round-%d", i), r.run)
+	}
+}
+
 // jobFiles is one job's files: its input, its directories, and the counts it must produce.
 type jobFiles struct {
 	dir    string
