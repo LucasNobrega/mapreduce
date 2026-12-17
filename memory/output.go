@@ -13,10 +13,14 @@ type Output struct {
 	committed map[int][]mapreduce.KeyValue // reduce task -> committed results
 }
 
+// NewOutput returns an Output with nothing committed.
 func NewOutput() *Output {
 	return &Output{committed: make(map[int][]mapreduce.KeyValue)}
 }
 
+// Create opens a writer for one attempt of a reduce task. If a second attempt
+// of the same task commits, its results replace the first's, so Result holds
+// one copy.
 func (o *Output) Create(reduceTask, attempt int) (mapreduce.OutputWriter, error) {
 	return &outputWriter{output: o, reduceTask: reduceTask}, nil
 }

@@ -32,6 +32,8 @@ func (in *Input) Splits() ([]string, error) {
 	return names, nil
 }
 
+// Read yields a split's records as they were given to NewInput. A split that
+// isn't one of Splits' names is an error.
 func (in *Input) Read(split string) iter.Seq2[mapreduce.KeyValue, error] {
 	i, err := strconv.Atoi(split)
 	if err != nil || i < 0 || i >= len(in.splits) {
