@@ -276,6 +276,7 @@ time=… level=WARN msg="attempt timed out" job=… kind=map task=3 attempt=1 wo
 make test         # unit tests with the race detector
 make integration  # builds examples/wordcount and runs it as real processes, killing workers
 make chaos        # a thousand chaos rounds (make test runs 50)
+make fuzz         # fuzz the shuffle file decoder (make test runs the seed inputs)
 make check        # everything CI runs: gofmt, go vet, golangci-lint and both test suites
 ```
 

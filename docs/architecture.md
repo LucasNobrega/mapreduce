@@ -121,7 +121,9 @@ EFS across machines.
   That name is the location: a name, not a full path, so machines can mount the share at different
   places, and `Read` checks its shape so it can't lead outside the directory. Records are stored as
   length-prefixed bytes (like Hadoop's IFile), so any key or value comes back exactly, and a file cut
-  short is a read error rather than a shorter partition. Committed files are readable by every user,
+  short is a read error rather than a shorter partition. A length is only believed as far as the bytes
+  go: past 64 KiB the buffer grows as bytes arrive, so a corrupt length costs no more memory than the
+  file holds. The decoder is fuzzed. Committed files are readable by every user,
   since workers may run as different users. `Durable()` is true: the files outlive the worker that
   wrote them.
 - **Output.** Reduce task *r* writes `part-<r, 5 digits>` with one `key<TAB>value` line per record,
@@ -352,7 +354,7 @@ each says which job, task, attempt and worker it is about.
 | Duplicate or late completion report | Ignored. |
 | Duplicate failure report, or one from an attempt that was replaced | Ignored: only the running attempt's failure counts. |
 | A worker dies while writing to the file shuffle or output | Its temporary files are never published or read. In the shuffle directory they go when it is removed; in the output directory they stay, named `.tmp-…`. |
-| A shuffle file is cut short or corrupted | Reading it is an error, so the reduce attempt fails and is retried; it is never read as a shorter partition. |
+| A shuffle file is cut short or corrupted | Reading it is an error, so the reduce attempt fails and is retried; it is never read as a shorter partition. A corrupt length can't make the reader allocate more than the file's size. |
 | Any report after the job has ended | Ignored. |
 | A call to the coordinator fails on the network | The worker tries again with growing waits; after 10s on the same call it returns the error. |
 | The coordinator stops answering on an open connection | The call times out after 5s and counts as a network failure. |
@@ -429,6 +431,9 @@ with the faults, and the two outputs must be equal byte for byte, reduce task by
   time in an order the seed decides. A test runs rounds twice and checks they went the same way.
 
 Every push runs 50 rounds as part of `make test`; a nightly workflow runs a thousand (`make chaos`).
+The same workflow fuzzes the shuffle file decoder for five minutes per target (`make fuzz`): any bytes
+must decode to records and then at most one error, and any records must survive a round trip. Every
+`make test` runs the fuzz seed inputs, among them a file cut at every byte and a length of 2^62.
 The integration tests add rounds with real processes: workers `SIGKILL`ed at random moments and
 replaced, which real timing makes impossible to replay.
 

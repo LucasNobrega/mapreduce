@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"math"
 	"os"
 
 	"github.com/LucasNobrega/mapreduce"
@@ -41,14 +42,30 @@ func readRecords(path string) iter.Seq2[mapreduce.KeyValue, error] {
 		}
 		defer closeAfterReading(f)
 
-		r := bufio.NewReader(f)
-		for {
-			kv, err := readRecord(r)
-			if errors.Is(err, io.EOF) {
-				return // the file ended between records
-			}
+		for kv, err := range decodeRecords(f) {
 			if err != nil {
 				yield(mapreduce.KeyValue{}, fmt.Errorf("file shuffle: %s: %w", path, err))
+				return
+			}
+			if !yield(kv, nil) {
+				return
+			}
+		}
+	}
+}
+
+// decodeRecords yields the records in r, then at most one error: r ending in
+// the middle of a record is io.ErrUnexpectedEOF.
+func decodeRecords(r io.Reader) iter.Seq2[mapreduce.KeyValue, error] {
+	return func(yield func(mapreduce.KeyValue, error) bool) {
+		br := bufio.NewReader(r)
+		for {
+			kv, err := readRecord(br)
+			if errors.Is(err, io.EOF) {
+				return // r ended between records
+			}
+			if err != nil {
+				yield(mapreduce.KeyValue{}, err)
 				return
 			}
 			if !yield(kv, nil) {
@@ -72,13 +89,31 @@ func readRecord(r *bufio.Reader) (mapreduce.KeyValue, error) {
 	return mapreduce.KeyValue{Key: key, Value: value}, err
 }
 
-// readString reads a length and that many bytes.
-// ponytail: the length isn't checked against the file's size, so a corrupt length can ask for a huge allocation; cap it if files ever come from untrusted writers.
+// exactReadLimit is the longest string read into a buffer of its exact length.
+const exactReadLimit = 64 << 10
+
+// readString reads a length and that many bytes. A length is only a claim
+// until the bytes arrive: past exactReadLimit the buffer grows with the bytes
+// actually read, so a corrupt length costs no more memory than the file holds.
 func readString(r *bufio.Reader) (string, error) {
 	n, err := binary.ReadUvarint(r)
 	if err != nil {
 		return "", err
 	}
+	if n <= exactReadLimit {
+		return readExactly(r, int(n))
+	}
+	buf, err := io.ReadAll(io.LimitReader(r, int64(min(n, math.MaxInt64))))
+	if err != nil {
+		return "", err
+	}
+	if uint64(len(buf)) < n {
+		return "", io.ErrUnexpectedEOF
+	}
+	return string(buf), nil
+}
+
+func readExactly(r *bufio.Reader, n int) (string, error) {
 	buf := make([]byte, n)
 	if _, err := io.ReadFull(r, buf); err != nil {
 		if errors.Is(err, io.EOF) {
