@@ -199,12 +199,21 @@ each one guarantees.
 Splits and shuffle locations are opaque strings that only their implementation understands, so a
 new plug-in (an S3 shuffle, a database input) needs nothing but the root package. Each attempt of a
 task writes through a writer of its own and publishes with `Commit`; nothing is visible before
-that. The `plugtest` package checks that an implementation keeps these rules:
+that. An Input must also be repeatable: the same splits every time, and the same records when a
+split is read again, since a task that runs again must see the same input. The `plugtest` package
+checks that an implementation keeps these rules:
 
 ```go
 func TestMyShuffle(t *testing.T) {
 	plugtest.TestShuffle(t, func(t *testing.T) mapreduce.Shuffle {
 		return myshuffle.New(t.TempDir())
+	})
+}
+
+// TestInput says what each split must hold; the Input decides the keys.
+func TestMyInput(t *testing.T) {
+	plugtest.TestInput(t, func(t *testing.T, splits [][]string) mapreduce.Input {
+		return myinput.Holding(splits)
 	})
 }
 ```
@@ -251,7 +260,7 @@ time=… level=WARN msg="attempt timed out" job=… kind=map task=3 attempt=1 wo
 | [`cluster`](https://pkg.go.dev/github.com/LucasNobrega/mapreduce/cluster) | `RunCoordinator` and `RunWorker`: a job across processes, over TCP |
 | [`memory`](https://pkg.go.dev/github.com/LucasNobrega/mapreduce/memory) | In-memory Input, Shuffle and Output |
 | [`file`](https://pkg.go.dev/github.com/LucasNobrega/mapreduce/file) | File Input, shared-filesystem Shuffle, file Output |
-| [`plugtest`](https://pkg.go.dev/github.com/LucasNobrega/mapreduce/plugtest) | Contract tests for your own Shuffle and Output |
+| [`plugtest`](https://pkg.go.dev/github.com/LucasNobrega/mapreduce/plugtest) | Contract tests for your own Input, Shuffle and Output |
 
 ## What's next
 
