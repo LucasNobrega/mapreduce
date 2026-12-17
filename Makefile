@@ -1,8 +1,10 @@
 # make test                            unit tests of the library (the default)
 # make test RUN="-run Shuffle"         only the tests matching a pattern
 # make integration                     the tests that run the example as separate processes
+# make chaos ROUNDS=1000               more chaos rounds than make test runs (50)
 # make check                           everything CI runs: fmt-check, vet, lint, test, integration
 RACE=-race
+ROUNDS=1000
 GOLANGCI_LINT_VERSION=v2.16.0
 
 # -short skips the tests that build programs and start processes.
@@ -11,6 +13,10 @@ test:
 
 integration:
 	go test $(RACE) $(RUN) ./examples/...
+
+# -count=1: each run draws new seeds, so a cached pass says nothing.
+chaos:
+	go test $(RACE) -count=1 ./internal/chaos -rounds=$(ROUNDS)
 
 check: fmt-check vet lint test integration
 
@@ -25,4 +31,4 @@ vet:
 lint:
 	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run ./...
 
-.PHONY: test integration check fmt-check vet lint
+.PHONY: test integration chaos check fmt-check vet lint
