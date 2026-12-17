@@ -40,6 +40,11 @@ type Worker struct {
 
 	// Logger is where the worker logs its tasks and retries (default: nowhere).
 	Logger *slog.Logger
+
+	// Rand is where the jitter of waits and retries comes from (default: the
+	// global source). A seeded one makes a test's run repeatable. It is used
+	// by Run's goroutine only.
+	Rand *rand.Rand
 }
 
 // Run asks for tasks and runs them until the coordinator says the job is over.
@@ -109,7 +114,7 @@ func (w *Worker) wait(ctx context.Context) error {
 	if interval == 0 {
 		interval = defaultWaitInterval
 	}
-	jitter := rand.N(interval/2 + 1)
+	jitter := w.jitter(interval/2 + 1)
 
 	select {
 	case <-ctx.Done():
@@ -117,4 +122,12 @@ func (w *Worker) wait(ctx context.Context) error {
 	case <-time.After(interval + jitter):
 		return nil
 	}
+}
+
+// jitter returns a random duration in [0, n).
+func (w *Worker) jitter(n time.Duration) time.Duration {
+	if w.Rand == nil {
+		return rand.N(n)
+	}
+	return time.Duration(w.Rand.Int64N(int64(n)))
 }
