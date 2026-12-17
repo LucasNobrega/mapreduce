@@ -14,12 +14,13 @@ import (
 // serviceName prefixes every method name on the wire, as in "Coordinator.RequestTask".
 const serviceName = "Coordinator"
 
-// Serve answers workers' calls on l until ctx ends. Then it closes l and every
+// Serve answers workers' calls on l until ctx ends. Workers must present the
+// coordinator's job ID, which they learn from their first reply. Then it closes l and every
 // open connection, waits for them, and returns nil. Any other error comes from
 // accepting connections.
 func Serve(ctx context.Context, l net.Listener, c *coordinator.Coordinator) error {
 	server := rpc.NewServer()
-	if err := server.RegisterName(serviceName, &handler{coordinator: c}); err != nil {
+	if err := server.RegisterName(serviceName, &handler{coordinator: c, jobID: c.JobID()}); err != nil {
 		return err
 	}
 	conns := newConnections(l)

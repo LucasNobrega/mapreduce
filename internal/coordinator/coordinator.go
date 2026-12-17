@@ -5,6 +5,7 @@
 package coordinator
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"sync"
@@ -19,6 +20,7 @@ type Coordinator struct {
 	maxAttempts int
 	finished    chan struct{} // closed when the job ends: every reduce task completed, or one task failed too often
 	jobErr      error         // why the job failed; nil while running and after success
+	jobID       string        // random, so that calls meant for another job can be told apart
 }
 
 // New returns a coordinator with one map task per split and nReduce reduce tasks.
@@ -35,6 +37,7 @@ func New(splits []string, nReduce int, opts Options) (*Coordinator, error) {
 		timeout:     orDefault(opts.TaskTimeout, defaultTaskTimeout),
 		maxAttempts: orDefault(opts.MaxAttempts, defaultMaxAttempts),
 		finished:    make(chan struct{}),
+		jobID:       rand.Text(),
 	}
 	for i, split := range splits {
 		c.mapTasks[i].split = split
@@ -117,6 +120,11 @@ func (c *Coordinator) ReportFailure(f Failure) error {
 // every task completed or because one failed too often. Err says which.
 func (c *Coordinator) Done() <-chan struct{} {
 	return c.finished
+}
+
+// JobID identifies this job: a random string, different for every coordinator.
+func (c *Coordinator) JobID() string {
+	return c.jobID
 }
 
 // Err returns nil while the job runs and after it succeeds, and the reason once it has failed.
