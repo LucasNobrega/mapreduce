@@ -35,8 +35,10 @@ fmt-check:
 vet:
 	go vet ./...
 
-# go run builds the pinned linter with this project's Go, so nothing needs installing.
+# go run builds the pinned linter, so nothing needs installing. The linter
+# needs a newer Go than the library does: GOTOOLCHAIN=auto lets go fetch one
+# for building it, even where the environment says local (as setup-go may).
 lint:
-	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run ./...
+	GOTOOLCHAIN=auto go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run ./...
 
 .PHONY: test integration chaos fuzz check fmt-check vet lint
