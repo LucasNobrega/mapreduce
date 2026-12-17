@@ -87,8 +87,14 @@ type Job struct {
 | `Shuffle` | Stores map output by partition and serves it to reducers | `memory.Shuffle`; `file.Shuffle` (shared filesystem); local disk + HTTP, RAM + HTTP *(planned)* |
 | `Output` | Stores the results of each reduce task | `memory.Output`; `file.Output` (`key<TAB>value` lines) |
 
-Rules every implementation follows. `plugtest.TestShuffle` and `plugtest.TestOutput` check them, and
-an implementation calls them from its own tests, the way `testing/fstest.TestFS` checks any `fs.FS`:
+Rules every implementation follows. `plugtest.TestInput`, `plugtest.TestShuffle` and
+`plugtest.TestOutput` check them, and an implementation calls them from its own tests, the way
+`testing/fstest.TestFS` checks any `fs.FS`:
+
+- **Input is repeatable.** `Splits` lists the same splits in the same order every time, and reading a
+  split again yields the same records, keys included: a task that runs again must see the same input.
+  `TestInput` hands an implementation the values each split must hold and checks those values, not
+  the keys, since each Input decides what its keys are.
 
 - **Splits and locations are opaque strings.** Only the implementation that produced one knows what it
   means (an index, a path, a `host:port`), and strings travel over the network unchanged.

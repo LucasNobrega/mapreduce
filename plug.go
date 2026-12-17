@@ -18,11 +18,14 @@ type KeyValue struct {
 //
 // Implementations must be safe for concurrent use.
 type Input interface {
-	// Splits lists the splits, one per map task.
+	// Splits lists the splits, one per map task, the same ones in the same
+	// order every time.
 	Splits() ([]string, error)
 
 	// Read yields the records of one split, in order. On failure it yields
-	// (KeyValue{}, err) once and stops. An unknown split is an error.
+	// (KeyValue{}, err) once and stops. An unknown split is an error. Reading
+	// a split again yields the same records: a task that runs again must see
+	// the same input.
 	Read(split string) iter.Seq2[KeyValue, error]
 }
 
