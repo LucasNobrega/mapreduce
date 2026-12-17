@@ -11,11 +11,11 @@ type LocalClient struct {
 	Coordinator *coordinator.Coordinator
 }
 
-func (l LocalClient) RequestTask(ctx context.Context) (coordinator.Assignment, error) {
+func (l LocalClient) RequestTask(ctx context.Context, worker string) (coordinator.Assignment, error) {
 	if err := ctx.Err(); err != nil {
 		return coordinator.Assignment{}, err
 	}
-	return l.Coordinator.RequestTask(), nil
+	return l.Coordinator.RequestTask(worker), nil
 }
 
 func (l LocalClient) ReportCompletion(ctx context.Context, done coordinator.Completion) error {

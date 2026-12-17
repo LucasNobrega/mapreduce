@@ -6,6 +6,7 @@ package local
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/LucasNobrega/mapreduce"
 	"github.com/LucasNobrega/mapreduce/internal/coordinator"
@@ -56,6 +57,8 @@ func newWorkers(job mapreduce.Job, cfg Config, c *coordinator.Coordinator) []*wo
 			Input:       cfg.Input,
 			Shuffle:     cfg.Shuffle,
 			Output:      cfg.Output,
+			ID:          fmt.Sprintf("local-%d", i),
+			Logger:      cfg.Logger,
 		}
 	}
 	return workers

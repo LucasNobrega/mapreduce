@@ -6,4 +6,5 @@ type Completion struct {
 	Task     int
 	Attempt  int
 	Location string // map: where the attempt's output was committed
+	Worker   string // who ran the attempt, for the log
 }

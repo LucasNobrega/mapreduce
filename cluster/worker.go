@@ -27,6 +27,8 @@ func RunWorker(ctx context.Context, job mapreduce.Job, cfg WorkerConfig) error {
 		Shuffle:     cfg.Shuffle,
 		Output:      cfg.Output,
 		RetryFor:    cfg.RetryFor,
+		ID:          cfg.id(),
+		Logger:      cfg.Logger,
 	}
 	return w.Run(ctx)
 }

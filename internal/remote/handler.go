@@ -11,11 +11,12 @@ type handler struct {
 	jobID       string
 }
 
-func (h *handler) RequestTask(req Envelope[struct{}], reply *Envelope[coordinator.Assignment]) error {
+// RequestTask's body is the asking worker's ID.
+func (h *handler) RequestTask(req Envelope[string], reply *Envelope[coordinator.Assignment]) error {
 	if req.JobID != "" && req.JobID != h.jobID {
 		return errOtherJob(req.JobID, h.jobID)
 	}
-	*reply = Envelope[coordinator.Assignment]{JobID: h.jobID, Body: h.coordinator.RequestTask()}
+	*reply = Envelope[coordinator.Assignment]{JobID: h.jobID, Body: h.coordinator.RequestTask(req.Body)}
 	return nil
 }
 

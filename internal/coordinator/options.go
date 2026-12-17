@@ -1,11 +1,15 @@
 package coordinator
 
-import "time"
+import (
+	"log/slog"
+	"time"
+)
 
 // Options tunes the coordinator. The zero value means the defaults.
 type Options struct {
 	TaskTimeout time.Duration // a running attempt older than this is handed out again (default 10s)
 	MaxAttempts int           // failed attempts of one task before the whole job fails (default 4)
+	Logger      *slog.Logger  // where the coordinator logs what happens to tasks (default: nowhere)
 }
 
 const (

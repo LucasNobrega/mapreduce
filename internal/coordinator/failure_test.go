@@ -9,9 +9,9 @@ import (
 
 func TestCoordinatorReissuesTaskAtOnceAfterFailure(t *testing.T) {
 	c := newTestCoordinator(t, []string{"s0"}, 1)
-	failAttempt(t, c, c.RequestTask(), "boom")
+	failAttempt(t, c, c.RequestTask(testWorker), "boom")
 
-	assertAssignment(t, c.RequestTask(), MapTask, 0, 1) // no timeout wait
+	assertAssignment(t, c.RequestTask(testWorker), MapTask, 0, 1) // no timeout wait
 }
 
 func TestCoordinatorDoesNotReissueWhenAnOlderAttemptFails(t *testing.T) {
@@ -20,13 +20,13 @@ func TestCoordinatorDoesNotReissueWhenAnOlderAttemptFails(t *testing.T) {
 
 func coordinatorDoesNotReissueWhenAnOlderAttemptFails(t *testing.T) {
 	c := newTestCoordinator(t, []string{"s0"}, 1)
-	old := c.RequestTask()
+	old := c.RequestTask(testWorker)
 	time.Sleep(testTimeout + time.Millisecond)
-	c.RequestTask() // attempt 1, still running
+	c.RequestTask(testWorker) // attempt 1, still running
 
 	failAttempt(t, c, old, "boom")
 
-	assertAssignment(t, c.RequestTask(), WaitTask, 0, 0)
+	assertAssignment(t, c.RequestTask(testWorker), WaitTask, 0, 0)
 }
 
 func TestCoordinatorIgnoresFailureOfCompletedTask(t *testing.T) {
@@ -35,28 +35,28 @@ func TestCoordinatorIgnoresFailureOfCompletedTask(t *testing.T) {
 
 func coordinatorIgnoresFailureOfCompletedTask(t *testing.T) {
 	c := newTestCoordinator(t, []string{"s0"}, 1)
-	slow := c.RequestTask()
+	slow := c.RequestTask(testWorker)
 	time.Sleep(testTimeout + time.Millisecond)
-	completeMap(t, c, c.RequestTask(), "loc-0")
+	completeMap(t, c, c.RequestTask(testWorker), "loc-0")
 
 	failAttempt(t, c, slow, "boom")
 
-	assertAssignment(t, c.RequestTask(), ReduceTask, 0, 0)
+	assertAssignment(t, c.RequestTask(testWorker), ReduceTask, 0, 0)
 }
 
 func TestCoordinatorFailsJobAfterMaxAttempts(t *testing.T) {
 	c, err := New([]string{"s0", "s1"}, 1, Options{TaskTimeout: testTimeout, MaxAttempts: 2})
 	mustDo(t, err)
 
-	failAttempt(t, c, c.RequestTask(), "first") // map 0, attempt 0
+	failAttempt(t, c, c.RequestTask(testWorker), "first") // map 0, attempt 0
 	assertNotDone(t, c)
-	failAttempt(t, c, c.RequestTask(), "second") // map 0 again, attempt 1
+	failAttempt(t, c, c.RequestTask(testWorker), "second") // map 0 again, attempt 1
 
 	assertDone(t, c)
 	if c.Err() == nil || !strings.Contains(c.Err().Error(), "second") {
 		t.Fatalf("err() = %v, want an error carrying the last failure", c.Err())
 	}
-	assertAssignment(t, c.RequestTask(), ExitTask, 0, 0)
+	assertAssignment(t, c.RequestTask(testWorker), ExitTask, 0, 0)
 }
 
 func TestCoordinatorDefaultsToFourAttempts(t *testing.T) {
@@ -64,17 +64,17 @@ func TestCoordinatorDefaultsToFourAttempts(t *testing.T) {
 	mustDo(t, err)
 
 	for range 3 {
-		failAttempt(t, c, c.RequestTask(), "boom")
+		failAttempt(t, c, c.RequestTask(testWorker), "boom")
 	}
 	assertNotDone(t, c)
-	failAttempt(t, c, c.RequestTask(), "boom")
+	failAttempt(t, c, c.RequestTask(testWorker), "boom")
 	assertDone(t, c)
 }
 
 func TestCoordinatorErrIsNilAfterSuccess(t *testing.T) {
 	c := newTestCoordinator(t, []string{"s0"}, 1)
-	completeMap(t, c, c.RequestTask(), "loc-0")
-	completeTask(t, c, c.RequestTask())
+	completeMap(t, c, c.RequestTask(testWorker), "loc-0")
+	completeTask(t, c, c.RequestTask(testWorker))
 
 	assertDone(t, c)
 	if err := c.Err(); err != nil {
@@ -85,7 +85,7 @@ func TestCoordinatorErrIsNilAfterSuccess(t *testing.T) {
 func TestCoordinatorIgnoresFailuresAfterJobFailed(t *testing.T) {
 	c, err := New([]string{"s0", "s1"}, 1, Options{TaskTimeout: testTimeout, MaxAttempts: 1})
 	mustDo(t, err)
-	map0, map1 := c.RequestTask(), c.RequestTask()
+	map0, map1 := c.RequestTask(testWorker), c.RequestTask(testWorker)
 	failAttempt(t, c, map0, "first") // job over
 	jobErr := c.Err()
 
@@ -103,10 +103,10 @@ func TestCoordinatorIgnoresLateCompletionAfterJobFailed(t *testing.T) {
 func coordinatorIgnoresLateCompletionAfterJobFailed(t *testing.T) {
 	c, err := New([]string{"s0"}, 1, Options{TaskTimeout: testTimeout, MaxAttempts: 1})
 	mustDo(t, err)
-	completeMap(t, c, c.RequestTask(), "loc-0")
-	slow := c.RequestTask() // reduce 0, attempt 0
+	completeMap(t, c, c.RequestTask(testWorker), "loc-0")
+	slow := c.RequestTask(testWorker) // reduce 0, attempt 0
 	time.Sleep(testTimeout + time.Millisecond)
-	failAttempt(t, c, c.RequestTask(), "boom") // attempt 1 fails: job over
+	failAttempt(t, c, c.RequestTask(testWorker), "boom") // attempt 1 fails: job over
 	jobErr := c.Err()
 
 	completeTask(t, c, slow) // the slow attempt finishes after all
@@ -114,7 +114,7 @@ func coordinatorIgnoresLateCompletionAfterJobFailed(t *testing.T) {
 	if c.Err() != jobErr {
 		t.Fatalf("err() = %v after a late Completion, want the Failure to stand", c.Err())
 	}
-	assertAssignment(t, c.RequestTask(), ExitTask, 0, 0)
+	assertAssignment(t, c.RequestTask(testWorker), ExitTask, 0, 0)
 }
 
 func TestCoordinatorRejectsInvalidFailures(t *testing.T) {
@@ -129,7 +129,7 @@ func TestCoordinatorRejectsInvalidFailures(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newTestCoordinator(t, []string{"s0"}, 1)
-			c.RequestTask()
+			c.RequestTask(testWorker)
 
 			if err := c.ReportFailure(tc.f); err == nil {
 				t.Fatalf("reportFailure(%+v): got no error", tc.f)
@@ -143,11 +143,11 @@ func TestCoordinatorRejectsInvalidFailures(t *testing.T) {
 func TestCoordinatorCountsADuplicateFailureOnce(t *testing.T) {
 	c, err := New([]string{"s0"}, 1, Options{TaskTimeout: testTimeout, MaxAttempts: 2})
 	mustDo(t, err)
-	first := c.RequestTask()
+	first := c.RequestTask(testWorker)
 
 	failAttempt(t, c, first, "boom")
 	failAttempt(t, c, first, "boom") // the same report again, before the task is handed out
-	retry := c.RequestTask()
+	retry := c.RequestTask(testWorker)
 	failAttempt(t, c, first, "boom") // and again, while the next attempt runs
 
 	assertNotDone(t, c)
@@ -161,9 +161,9 @@ func TestCoordinatorDoesNotCountAFailureOfAnOlderAttempt(t *testing.T) {
 func coordinatorDoesNotCountAFailureOfAnOlderAttempt(t *testing.T) {
 	c, err := New([]string{"s0"}, 1, Options{TaskTimeout: testTimeout, MaxAttempts: 2})
 	mustDo(t, err)
-	old := c.RequestTask()
+	old := c.RequestTask(testWorker)
 	time.Sleep(testTimeout + time.Millisecond)
-	current := c.RequestTask()
+	current := c.RequestTask(testWorker)
 
 	failAttempt(t, c, old, "late")
 	failAttempt(t, c, current, "boom")
