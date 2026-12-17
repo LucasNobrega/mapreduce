@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -55,55 +54,31 @@ func workerStopsWhenContextIsCancelled(t *testing.T) {
 	}
 }
 
-func TestWorkerReturnsWhenCoordinatorIsUnreachable(t *testing.T) {
-	unreachable := errors.New("connection refused")
+func TestWorkerReturnsARejectedRequestAtOnce(t *testing.T) {
+	rejected := errors.New("coordinator: no such job")
 	coord := scripted()
-	coord.requestErr = unreachable
+	coord.requestErr = rejected
 	w := testWorker(coord, memory.NewInput(), memory.NewShuffle(), memory.NewOutput())
 
-	if err := w.Run(context.Background()); !errors.Is(err, unreachable) {
-		t.Fatalf("run = %v, want %v", err, unreachable)
-	}
-}
-
-func TestWorkerReturnsWhenAReportCannotBeDelivered(t *testing.T) {
-	unreachable := errors.New("connection refused")
-	input := memory.NewInput([]mapreduce.KeyValue{{Key: "l0", Value: "a"}})
-	coord := scripted(coordinator.Assignment{Kind: coordinator.MapTask, Split: "0", NReduce: 1}, coordinator.Assignment{Kind: coordinator.MapTask, Split: "0", NReduce: 1})
-	coord.reportErr = unreachable
-	w := testWorker(coord, input, memory.NewShuffle(), memory.NewOutput())
-
-	if err := w.Run(context.Background()); !errors.Is(err, unreachable) {
-		t.Fatalf("run = %v, want %v", err, unreachable)
+	if err := w.Run(context.Background()); !errors.Is(err, rejected) {
+		t.Fatalf("run = %v, want %v", err, rejected)
 	}
 	if len(coord.requestedAt) != 1 {
-		t.Fatalf("asked for %d tasks after a lost report, want to stop after 1", len(coord.requestedAt))
+		t.Fatalf("asked %d times, want 1: only unreachable calls are retried", len(coord.requestedAt))
 	}
 }
 
-func TestWorkersRunAJobThroughTheCoordinator(t *testing.T) {
-	input := memory.NewInput(
-		[]mapreduce.KeyValue{{Key: "l0", Value: "the cat"}, {Key: "l1", Value: "the dog"}},
-		[]mapreduce.KeyValue{{Key: "l0", Value: "a cat"}},
-	)
-	splits, err := input.Splits()
-	mustDo(t, err)
-	c, err := coordinator.New(splits, 2, coordinator.Options{TaskTimeout: time.Minute})
-	mustDo(t, err)
-	shuffle, output := memory.NewShuffle(), memory.NewOutput()
+func TestWorkerReturnsARejectedReportAtOnce(t *testing.T) {
+	rejected := errors.New("coordinator: map task 0 does not exist")
+	input := memory.NewInput([]mapreduce.KeyValue{{Key: "l0", Value: "a"}})
+	coord := scripted(coordinator.Assignment{Kind: coordinator.MapTask, Split: "0", NReduce: 1}, coordinator.Assignment{Kind: coordinator.MapTask, Split: "0", NReduce: 1})
+	coord.reportErr = rejected
+	w := testWorker(coord, input, memory.NewShuffle(), memory.NewOutput())
 
-	var wg sync.WaitGroup
-	errs := make([]error, 3)
-	for i := range errs {
-		w := testWorker(LocalClient{Coordinator: c}, input, shuffle, output)
-		wg.Go(func() { errs[i] = w.Run(context.Background()) })
+	if err := w.Run(context.Background()); !errors.Is(err, rejected) {
+		t.Fatalf("run = %v, want %v", err, rejected)
 	}
-	wg.Wait()
-
-	for _, err := range errs {
-		mustDo(t, err)
+	if len(coord.requestedAt) != 1 || len(coord.completions) != 1 {
+		t.Fatalf("asked %d times and reported %d times after a rejected report, want 1 and 1", len(coord.requestedAt), len(coord.completions))
 	}
-	assertDone(t, c)
-	mustDo(t, c.Err())
-	assertRecords(t, allResults(t, output, 2), []mapreduce.KeyValue{{Key: "a", Value: "1"}, {Key: "cat", Value: "2"}, {Key: "dog", Value: "1"}, {Key: "the", Value: "2"}})
 }

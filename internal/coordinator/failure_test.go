@@ -137,3 +137,36 @@ func TestCoordinatorRejectsInvalidFailures(t *testing.T) {
 		})
 	}
 }
+
+// Over the network a failure report can arrive twice: the reply to the first
+// copy was lost and the worker sent it again.
+func TestCoordinatorCountsADuplicateFailureOnce(t *testing.T) {
+	c, err := New([]string{"s0"}, 1, Options{TaskTimeout: testTimeout, MaxAttempts: 2})
+	mustDo(t, err)
+	first := c.RequestTask()
+
+	failAttempt(t, c, first, "boom")
+	failAttempt(t, c, first, "boom") // the same report again, before the task is handed out
+	retry := c.RequestTask()
+	failAttempt(t, c, first, "boom") // and again, while the next attempt runs
+
+	assertNotDone(t, c)
+	assertAssignment(t, retry, MapTask, 0, 1)
+}
+
+func TestCoordinatorDoesNotCountAFailureOfAnOlderAttempt(t *testing.T) {
+	synctest.Test(t, coordinatorDoesNotCountAFailureOfAnOlderAttempt)
+}
+
+func coordinatorDoesNotCountAFailureOfAnOlderAttempt(t *testing.T) {
+	c, err := New([]string{"s0"}, 1, Options{TaskTimeout: testTimeout, MaxAttempts: 2})
+	mustDo(t, err)
+	old := c.RequestTask()
+	time.Sleep(testTimeout + time.Millisecond)
+	current := c.RequestTask()
+
+	failAttempt(t, c, old, "late")
+	failAttempt(t, c, current, "boom")
+
+	assertNotDone(t, c) // one counted failure out of two allowed
+}

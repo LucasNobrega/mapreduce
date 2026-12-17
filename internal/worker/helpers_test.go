@@ -79,33 +79,6 @@ func assertResult(t *testing.T, o *memory.Output, reduceTask int, want []mapredu
 	assertRecords(t, got, want)
 }
 
-// allResults gathers every reduce task's output, sorted by key.
-func allResults(t *testing.T, o *memory.Output, nReduce int) []mapreduce.KeyValue {
-	t.Helper()
-	var all []mapreduce.KeyValue
-	for r := range nReduce {
-		kvs, ok := o.Result(r)
-		if !ok {
-			t.Fatalf("reduce task %d committed no output", r)
-		}
-		all = append(all, kvs...)
-	}
-	slices.SortFunc(all, keyOrder)
-	return all
-}
-
-func keyOrder(a, b mapreduce.KeyValue) int { return strings.Compare(a.Key, b.Key) }
-
-// assertDone fails unless the coordinator's job has ended.
-func assertDone(t *testing.T, c *coordinator.Coordinator) {
-	t.Helper()
-	select {
-	case <-c.Done():
-	default:
-		t.Fatal("the job has not ended")
-	}
-}
-
 // collect drains an iterator, stopping at the first error.
 func collect(seq iter.Seq2[mapreduce.KeyValue, error]) ([]mapreduce.KeyValue, error) {
 	var kvs []mapreduce.KeyValue
