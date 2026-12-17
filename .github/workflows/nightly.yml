@@ -1,7 +1,9 @@
-name: Chaos
+name: Nightly
 
-# The long chaos run: every push already runs the default rounds in make test.
-# A failing round prints its seed and the command that replays it.
+# The long runs. Every push already runs 50 chaos rounds and the fuzz seed
+# inputs in make test. A failing chaos round prints its seed and the command
+# that replays it; a failing fuzz input is uploaded, to commit under
+# file/testdata/fuzz/ as a regression case.
 on:
   schedule:
     - cron: "17 3 * * *"
@@ -15,7 +17,7 @@ permissions:
   contents: read
 
 jobs:
-  chaos:
+  nightly:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -28,3 +30,15 @@ jobs:
         env:
           ROUNDS: ${{ inputs.rounds || '1000' }}
         run: make chaos ROUNDS="$ROUNDS"
+
+      - name: Fuzz the shuffle file decoder
+        if: ${{ !cancelled() }}
+        run: make fuzz FUZZTIME=5m
+
+      - name: Keep the failing fuzz inputs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-failures
+          path: file/testdata/fuzz/
+          if-no-files-found: ignore
