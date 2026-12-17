@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"maps"
 	"slices"
 	"testing"
@@ -21,7 +22,7 @@ func TestMapCountsRunsOfLettersLowercased(t *testing.T) {
 	}
 	for _, tc := range cases {
 		got := make(map[string]int)
-		if err := countWords("in.txt:0", tc.line, countInto(got)); err != nil {
+		if err := countWords(context.Background(), "in.txt:0", tc.line, countInto(got)); err != nil {
 			t.Fatal(err)
 		}
 		if !maps.Equal(got, tc.want) {
@@ -32,7 +33,7 @@ func TestMapCountsRunsOfLettersLowercased(t *testing.T) {
 
 func TestReduceEmitsHowManyValuesAKeyHas(t *testing.T) {
 	var emitted []string
-	err := sumCounts("cat", slices.Values([]string{"1", "1", "1"}), appendTo(&emitted))
+	err := sumCounts(context.Background(), "cat", slices.Values([]string{"1", "1", "1"}), appendTo(&emitted))
 
 	if err != nil || !slices.Equal(emitted, []string{"3"}) {
 		t.Fatalf("Reduce emitted %q, %v; want [\"3\"], nil", emitted, err)

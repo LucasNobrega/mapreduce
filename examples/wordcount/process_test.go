@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"math/rand/v2"
@@ -89,7 +90,7 @@ func newJobFiles(t *testing.T, n int) *jobFiles {
 		mustDo(t, os.WriteFile(path, []byte(text.String()), 0o644))
 		r.inputs = append(r.inputs, path)
 		for line := range strings.Lines(text.String()) {
-			mustDo(t, countWords("", line, r.count))
+			mustDo(t, countWords(context.Background(), "", line, r.count))
 		}
 	}
 	return r
